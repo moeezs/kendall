@@ -50,3 +50,13 @@ Search for your bot's username in Telegram and send it a message. Send `/reset` 
 - Conversation history is stored **per chat ID** in SQLite and persists across restarts (until you send `/reset`).
 - The bot gives short, mobile-friendly responses (no markdown).
 - Uses Gemini `startChat` with a sliding window of the last 20 turns for context (not the full history).
+- `GET http://127.0.0.1:3721/health` (set `STATUS_PORT` to change the port) returns `{ "status": "running", "telegram_connected": true }`. It only answers the desktop app's own pages and local tools such as `curl`.
+- Deleting a project always needs a button press in Telegram, and moves the project folder to `~/.Trash`.
+
+## Tests
+
+```bash
+npm test
+```
+
+The tests use temporary folders and a fake Telegram, and don't touch the network, your Kendall data or `.env`.

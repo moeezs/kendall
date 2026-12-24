@@ -1,29 +1,31 @@
-// Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-#[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
-}
+mod bot;
+mod home;
 
-#[tauri::command]
-fn server_script_path() -> Result<String, String> {
-    let manifest_dir = env!("CARGO_MANIFEST_DIR"); // …/src-tauri
-    let path = std::path::Path::new(manifest_dir)
-        .parent()
-        .ok_or("could not resolve project root")?
-        .join("server")
-        .join("index.js");
-    Ok(path.to_string_lossy().into_owned())
-}
+use tauri::{Manager, RunEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_sql::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![greet, server_script_path])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .manage(home::HomeState::default())
+        .manage(bot::Bot::default())
+        .invoke_handler(tauri::generate_handler![
+            home::allow_kendall_home,
+            home::move_into_folder,
+            home::trash_project,
+            bot::server_script_path,
+            bot::bot_status,
+            bot::start_bot,
+            bot::stop_bot,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if let RunEvent::Exit = event {
+                app.state::<bot::Bot>().stop();
+            }
+        });
 }

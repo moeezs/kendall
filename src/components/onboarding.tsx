@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { mkdir } from "@tauri-apps/plugin-fs";
-import { desktopDir, join } from "@tauri-apps/api/path";
 import { setSetting } from "../services/settings";
+import { ensureKendallDirs, getKendallHome } from "../lib/paths";
+import { registerKendallHome } from "../lib/native";
 
 interface OnboardingProps {
   onComplete: () => void;
@@ -22,20 +22,14 @@ export function OnboardingWizard({ onComplete }: OnboardingProps) {
     setLoading(true);
     setError(null);
     try {
-      // Create the directory if it doesn't exist
-      const { exists } = await import("@tauri-apps/plugin-fs");
-      if (!(await exists(kendallHome))) {
-        await mkdir(kendallHome, { recursive: true });
-      }
-      // Create Dump folder
-      const dumpPath = await join(kendallHome, "Dump");
-      if (!(await exists(dumpPath))) {
-        await mkdir(dumpPath);
-      }
+      // Only save the folder once it has been accepted, so a refused one is never kept.
+      await registerKendallHome(kendallHome);
+      await setSetting("kendall_home", kendallHome);
+      await ensureKendallDirs();
       updateData({ kendall_home: kendallHome });
       setStep(2);
     } catch (err) {
-      setError("Failed to create directory. Please try again.");
+      setError(typeof err === "string" ? err : "Failed to create directory. Please try again.");
     } finally {
       setLoading(false);
     }
@@ -180,8 +174,7 @@ function Step1Welcome({
   const [kendallHome, setKendallHome] = useState("");
 
   async function initDefault() {
-    const desktop = await desktopDir();
-    setKendallHome(await join(desktop, "kendall"));
+    setKendallHome(await getKendallHome());
   }
   // Initialize default on mount
   if (!kendallHome) initDefault();

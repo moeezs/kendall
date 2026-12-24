@@ -2,14 +2,16 @@ import { useState, useRef, useEffect } from "react";
 import { askKendallOS } from "../services/rag";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { createChat, addMessage, getMessages } from "../services/database";
+import { describeError } from "../lib/errors";
 import kendallLogo from "../assets/kendall.png";
 
 export function ChatSection({ activeChatId, setActiveChatId }: { activeChatId?: string | null, setActiveChatId?: (id: string | null) => void }) {
   const [query, setQuery] = useState("");
-  const [messages, setMessages] = useState<{ role: "user" | "ai"; content: string; sources?: string[] }[]>([]);
+  const [messages, setMessages] = useState<{ role: "user" | "ai"; content: string; sources?: string[]; isError?: boolean }[]>([]);
   const [isTyping, setIsTyping] = useState(false);
   const [chatId, setChatId] = useState<string | null>(activeChatId || null);
   const loadedChatIdRef = useRef<string | null>(null);
+  const pendingRef = useRef(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   const isTelegramChat = chatId === "telegram-bot";
@@ -23,54 +25,80 @@ export function ChatSection({ activeChatId, setActiveChatId }: { activeChatId?: 
   }, [messages, isTyping]);
 
   useEffect(() => {
-    if (activeChatId && activeChatId !== loadedChatIdRef.current) {
-      loadedChatIdRef.current = activeChatId;
-      setChatId(activeChatId);
-      // Load previous messages for this chat
-      getMessages(activeChatId).then(msgs => {
-        const formattedMsgs = msgs.map(m => ({
-          role: m.role as "user" | "ai",
-          content: m.content,
-          sources: m.sources
-        }));
-        setMessages(formattedMsgs);
-      }).catch(err => console.error("Failed to load messages:", err));
+    if (!activeChatId) {
+      // The open chat was deleted
+      if (loadedChatIdRef.current) {
+        loadedChatIdRef.current = null;
+        setChatId(null);
+        setMessages([]);
+      }
+      return;
     }
+    if (activeChatId === loadedChatIdRef.current) return;
+
+    loadedChatIdRef.current = activeChatId;
+    setChatId(activeChatId);
+    // Load previous messages for this chat
+    getMessages(activeChatId).then(msgs => {
+      if (loadedChatIdRef.current !== activeChatId) return;
+      setMessages(msgs.map(m => ({
+        role: m.role as "user" | "ai",
+        content: m.content,
+        sources: m.sources
+      })));
+    }).catch(err => {
+      console.error("Failed to load messages:", err);
+      if (loadedChatIdRef.current === activeChatId) showError("Couldn't load this chat", err);
+    });
   }, [activeChatId]);
 
+  const showError = (what: string, err: unknown) => {
+    setMessages(prev => [...prev, {
+      role: "ai",
+      content: `❌ ${what}: ${describeError(err)}`,
+      isError: true
+    }]);
+  };
+
   const handleAsk = async () => {
-    if (!query.trim()) return;
+    const question = query;
+    if (!question.trim() || pendingRef.current) return;
 
-    let currentChatId = chatId;
-    if (!currentChatId) {
-      currentChatId = crypto.randomUUID();
-      loadedChatIdRef.current = currentChatId;
-      setChatId(currentChatId);
-      if (setActiveChatId) setActiveChatId(currentChatId);
-      await createChat(currentChatId, query.slice(0, 30) + "...");
-    }
-
-    const unsubmittedQuery = query;
-    setMessages(prev => [...prev, { role: "user", content: unsubmittedQuery }]);
+    pendingRef.current = true;
+    const history = messages;
+    setMessages(prev => [...prev, { role: "user", content: question }]);
     setQuery("");
     setIsTyping(true);
 
+    let failure = "Couldn't save your question";
     try {
-      await addMessage(currentChatId, "user", unsubmittedQuery);
-      
-      // Get last few messages for context
-      const chatHistoryForAi = messages.slice(-5).map(m => ({ role: m.role, content: m.content }));
-      const response = await askKendallOS(unsubmittedQuery, chatHistoryForAi);
-      
+      let currentChatId = chatId;
+      if (!currentChatId) {
+        failure = "Couldn't start a new chat";
+        currentChatId = crypto.randomUUID();
+        await createChat(currentChatId, question.slice(0, 30) + "...");
+        loadedChatIdRef.current = currentChatId;
+        setChatId(currentChatId);
+        if (setActiveChatId) setActiveChatId(currentChatId);
+        failure = "Couldn't save your question";
+      }
+      await addMessage(currentChatId, "user", question);
+
+      failure = "Couldn't get an answer";
+      const response = await askKendallOS(question, history);
+
       setMessages(prev => [...prev, { 
         role: "ai", 
         content: response.answer,
         sources: response.contextFiles
       }]);
+      failure = "Couldn't save this answer";
       await addMessage(currentChatId, "ai", response.answer, response.contextFiles);
-    } catch (err: any) {
-      setMessages(prev => [...prev, { role: "ai", content: `❌ Error: ${err.message}` }]);
+    } catch (err) {
+      console.error(failure, err);
+      showError(failure, err);
     } finally {
+      pendingRef.current = false;
       setIsTyping(false);
     }
   };
@@ -93,7 +121,7 @@ export function ChatSection({ activeChatId, setActiveChatId }: { activeChatId?: 
             <div className="pt-10 pb-4 flex flex-col items-center justify-center opacity-70 mt-20">
               <h1 className="text-3xl font-extrabold tracking-tighter mb-2 text-[#e7e5e5]">Kendall</h1>
               <p className="text-[#acabab] text-center max-w-lg leading-relaxed">
-                Synthesizing local intelligence. Direct retrieval, no cloud inference.
+                Ask about your documents. Your files and their index are stored on this Mac.
               </p>
             </div>
           )}
@@ -180,6 +208,7 @@ export function ChatSection({ activeChatId, setActiveChatId }: { activeChatId?: 
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault();
+                    if (isTyping) return;
                     handleAsk();
                     e.currentTarget.style.height = 'auto';
                   }
@@ -197,7 +226,7 @@ export function ChatSection({ activeChatId, setActiveChatId }: { activeChatId?: 
           )}
         </div>
         <p className="text-center text-[10px] text-[#acabab] mt-3 opacity-60">
-          Kendall operates locally. Your data never leaves this environment.
+          Your files and their index are stored on this Mac. Your question, recent messages in this chat and short excerpts from your files are sent to the AI provider.
         </p>
       </div>
     </main>

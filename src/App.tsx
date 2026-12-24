@@ -1,15 +1,18 @@
 import "./App.css";
-import { useEffect, useRef, useState } from "react";
-import { watch, exists, readDir, rename, mkdir } from "@tauri-apps/plugin-fs";
+import { useEffect, useState } from "react";
+import { watch, readDir, stat } from "@tauri-apps/plugin-fs";
 import { join } from "@tauri-apps/api/path";
 import { extractTextFromFile } from "./services/parser";
 import { generateEmbedding } from "./services/ai";
 import { saveFileRecord, getDb } from "./services/database";
 import { categorizeBatch } from "./services/rag";
+import { createSortQueue, toDumpPath, type SortEvent } from "./services/sortQueue";
 import { getKendallHome, getDumpPath, ensureKendallDirs } from "./lib/paths";
+import { moveIntoFolder } from "./lib/native";
+import { describeFileError } from "./lib/errors";
 import { NavBar } from "@/components/ui/navbar";
 import { Home, MessageCircle, Briefcase, Database, Settings } from "lucide-react";
-import { HomeSection } from "@/components/home";
+import { HomeSection, type WatchStatus } from "@/components/home";
 import { ChatSection } from "@/components/chat";
 import { WorkSection } from "@/components/work";
 import { DbSection } from "@/components/db";
@@ -25,20 +28,29 @@ export interface SystemLog {
   color: string;
 }
 
-function App() {
-  const recentFilesRef = useRef<Map<string, number>>(new Map());
-  
-  // Batch processing state
-  const pendingBatchRef = useRef<Array<{ filePath: string; fileName: string; text: string }>>([]);
-  const batchTimerRef = useRef<NodeJS.Timeout | null>(null);
+const SORT_LOG_STYLE: Record<SortEvent["kind"], { icon: string; color: string }> = {
+  detected: { icon: "description", color: "text-gray-400" },
+  moved: { icon: "move_item", color: "text-[#adc6ff]" },
+  indexed: { icon: "database", color: "text-green-400" },
+  left: { icon: "info", color: "text-gray-400" },
+  failed: { icon: "error", color: "text-red-400" },
+};
 
+/** Folders in the Kendall home, read from disk. */
+async function readHomeFolders(): Promise<string[]> {
+  const entries = await readDir(await getKendallHome());
+  return entries
+    .filter(entry => entry.isDirectory && entry.name !== "Dump" && !entry.name.startsWith("."))
+    .map(entry => entry.name);
+}
+
+function App() {
   // Directory UI states
   const [activeFolders, setActiveFolders] = useState<string[]>([]);
   
   // App-wide logs
-  const [logs, setLogs] = useState<SystemLog[]>([
-    { action: "System started watching Local Storage", path: "/Dump", time: "Just now", icon: "visibility", color: "text-[#adc6ff]" }
-  ]);
+  const [logs, setLogs] = useState<SystemLog[]>([]);
+  const [watchStatus, setWatchStatus] = useState<WatchStatus>("starting");
 
   // Tab UI
   const [activeTab, setActiveTab] = useState("Home");
@@ -75,200 +87,94 @@ function App() {
   useEffect(() => {
     if (!onboardingComplete) return; // Don't start watching until onboarding done
 
-    let unwatchFn: () => void;
+    let cancelled = false;
+    let unwatch: (() => void) | undefined;
 
-    // We store this mutable copy inside the effect so watcher can access latest folders
-    let currentFolders: string[] = [];
-
-    const startWatching = async () => {
-      const kendallDir = await getKendallHome();
-      const dumpPath = await getDumpPath();
-      
-      // Ensure directories exist
-      await ensureKendallDirs();
-
-      // Fetch dynamic folders on startup
-      try {
-        const entries = await readDir(kendallDir); 
-        const foldersOnly = entries
-          .filter(entry => entry.isDirectory && entry.name !== "Dump" && !entry.name.startsWith("."))
-          .map(entry => entry.name);
-          
-        setActiveFolders(foldersOnly);
-        currentFolders = foldersOnly;
-      } catch (error) {
-        console.error("Failed to read directories:", error);
-      }
-
-      console.log("Starting watcher on:", dumpPath);
-      
-      // calls the callback whenever any changes are detected
-      const unwatch = await watch(dumpPath, async (event) => {
-        const targetPath = event.paths[event.paths.length - 1];
-        if (!targetPath) return;
-
-        const fileName = targetPath.split(/[/\\]/).pop() || "";
-        
-        // no hidden files, please
-        if (fileName.startsWith('.')) return; 
-
-        const eventType = event.type as any;
-        const isCreate = !!eventType.create;
-        const isRename = eventType.modify?.kind === "rename";
-
-        if (!isCreate && !isRename) return;
-
-        // ignore renames
-        if (isRename && event.paths.length >= 2) {
-          const sourcePath = event.paths[0];
-          const normalizePath = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
-          if (normalizePath(sourcePath).startsWith(normalizePath(dumpPath))) {
-            return; 
-          }
-        }
-
-        // check if it still exists there
-        let fileExists = false;
-        try {
-          fileExists = await exists(targetPath);
-        } catch {
-          return;
-        }
-        if (!fileExists) return;
-
-        const filePath = targetPath;
-        
-        const now = Date.now();
-        const lastSeen = recentFilesRef.current.get(filePath) ?? 0;
-        if (now - lastSeen < 3000) return;
-        recentFilesRef.current.set(filePath, now);
-
-        // Cleanup stale keys
-        for (const [seenPath, timestamp] of recentFilesRef.current) {
-          if (now - timestamp > 10000) {
-            recentFilesRef.current.delete(seenPath);
-          }
-        }
-
-        console.log("✅ NEW FILE: ", fileName);
-        
-        setLogs(prev => [{
-          action: `Detected new file: ${fileName}`,
-          path: "/Dump",
-          time: new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'}),
-          icon: "description",
-          color: "text-gray-400"
-        }, ...prev]);
-
-        try {
-          // Extract Text
-          console.log("extracting text");
-          const text = await extractTextFromFile(filePath);
-
-          console.log(`Queued ${fileName} for batch classification`);
-          pendingBatchRef.current.push({ filePath, fileName, text });
-          
-          if (batchTimerRef.current) {
-            clearTimeout(batchTimerRef.current);
-          }
-
-          batchTimerRef.current = setTimeout(async () => {
-            const batchToProcess = [...pendingBatchRef.current];
-            pendingBatchRef.current = []; // Clear queue
-
-            if (batchToProcess.length === 0) return;
-            console.log(`Processing batch of ${batchToProcess.length} files...`);
-
-            try {
-              // Ask Gemini for batch classification
-              const fileContexts = batchToProcess.map(f => ({ fileName: f.fileName, text: f.text }));
-              const folderMapping = await categorizeBatch(fileContexts, currentFolders);
-              
-              for (const file of batchToProcess) {
-                const targetFolderName = folderMapping[file.fileName] || "Misc";
-                console.log(`🤖 Gemini says ${file.fileName} belongs in: ${targetFolderName}`);
-                
-                let finalFilePath = file.filePath;
-                if (targetFolderName && targetFolderName !== "Dump") {
-                  const folderPath = await (await import("./lib/paths")).kendallPath(targetFolderName);
-                  
-                  // Auto-create folder tracking
-                  const folderExists = await exists(folderPath);
-                  if (!folderExists) {
-                    await mkdir(folderPath);
-                    setActiveFolders(prev => {
-                      if (!prev.includes(targetFolderName)) return [...prev, targetFolderName];
-                      return prev;
-                    });
-                    if (!currentFolders.includes(targetFolderName)) {
-                      currentFolders.push(targetFolderName);
-                    }
-                  }
-
-                  const newFilePath = await join(folderPath, file.fileName);
-                  await rename(file.filePath, newFilePath);
-                  finalFilePath = newFilePath;
-                  console.log(`Moved ${file.fileName} to ${newFilePath}`);
-                  
-                  setLogs(prev => [{
-                    action: `Relocated ${file.fileName} to /${targetFolderName}`,
-                    path: `/${targetFolderName}`,
-                    time: new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'}),
-                    icon: "move_item",
-                    color: "text-[#adc6ff]"
-                  }, ...prev]);
-                }
-
-                console.log(`vectorizing text for ${file.fileName}`);
-                const vector = await generateEmbedding(file.text);
-                
-                console.log(`saving ${file.fileName} to db...`);
-                await saveFileRecord(finalFilePath, file.fileName, file.text, Array.from(vector));
-                console.log(`✅ Saved ${file.fileName} to DB!`);
-                
-                setLogs(prev => [{
-                  action: `Indexed ${file.fileName}`,
-                  path: targetFolderName && targetFolderName !== "Dump" ? `/${targetFolderName}` : "/Dump",
-                  time: new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'}),
-                  icon: "database",
-                  color: "text-green-400"
-                }, ...prev]);
-              }
-            } catch (err) {
-              console.error("Batch processing error:", err);
-            }
-          }, 3000);
-
-        } catch (err) {
-          const message = String(err);
-
-          // Ignore move-out races and permission-scoped path checks.
-          if (
-            message.includes("No such file") ||
-            message.includes("not found") ||
-            message.includes("forbidden path")
-          ) {
-            return;
-          }
-
-          console.error("Processing error:", err);
-        }
-      });
-
-      return unwatch;
+    const addLog = (action: string, path: string, icon: string, color: string) => {
+      const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      setLogs(prev => [{ action, path, time, icon, color }, ...prev]);
     };
 
-    startWatching().then((fn) => { unwatchFn = fn; });
+    const refreshFolders = async () => {
+      try {
+        const folders = await readHomeFolders();
+        if (!cancelled) setActiveFolders(folders);
+      } catch (err) {
+        console.error("Failed to read directories:", err);
+      }
+    };
 
-    // Cleanup
-    return () => { 
-      if (unwatchFn) {
-        try {
-          unwatchFn();
-        } catch (e) {
-          console.warn("Unwatch err:", e);
+    const queue = createSortQueue({
+      listDump: async () => {
+        const dumpPath = await getDumpPath();
+        const entries = await readDir(dumpPath);
+        return Promise.all(entries.map(entry => join(dumpPath, entry.name)));
+      },
+      listFolders: readHomeFolders,
+      stat: async (path) => {
+        const info = await stat(path);
+        return { size: info.size, mtime: info.mtime?.getTime() ?? null, isDirectory: info.isDirectory };
+      },
+      readText: extractTextFromFile,
+      classify: categorizeBatch,
+      move: moveIntoFolder,
+      index: async (path, fileName, text) => {
+        // A photo or scan can have no text; its name still makes it findable.
+        const vector = await generateEmbedding(text || fileName);
+        await saveFileRecord(path, fileName, text, vector);
+      },
+      log: ({ kind, message, folder }) => {
+        const { icon, color } = SORT_LOG_STYLE[kind];
+        addLog(message, `/${folder}`, icon, color);
+      },
+      onMoved: refreshFolders,
+    });
+
+    const start = async () => {
+      setWatchStatus("starting");
+      try {
+        await ensureKendallDirs();
+        await refreshFolders();
+        const dumpPath = await getDumpPath();
+        if (cancelled) return;
+
+        const stopWatching = await watch(dumpPath, (event) => {
+          if (typeof event.type === "object" && "access" in event.type) return;
+          for (const eventPath of event.paths) {
+            const path = toDumpPath(dumpPath, eventPath);
+            if (path) queue.add(path);
+          }
+        });
+        // The app may have unmounted while watch() was starting
+        if (cancelled) {
+          stopWatching();
+          return;
         }
-      } 
+        unwatch = stopWatching;
+        setWatchStatus("active");
+        addLog("Started watching for new files", "/Dump", "visibility", "text-[#adc6ff]");
+      } catch (err) {
+        console.error("Failed to start watching:", err);
+        if (cancelled) return;
+        setWatchStatus("failed");
+        addLog(
+          `Couldn't watch Dump, so new files won't be sorted until Kendall restarts. ${describeFileError(err)}`,
+          "/Dump", "error", "text-red-400",
+        );
+      }
+      // The watcher starts first so nothing is missed; the queue ignores duplicates.
+      await queue.scan();
+    };
+    start().catch(err => console.error("Startup error:", err));
+
+    return () => {
+      cancelled = true;
+      queue.stop();
+      try {
+        unwatch?.();
+      } catch (e) {
+        console.warn("Unwatch err:", e);
+      }
     };
   }, [onboardingComplete]);
 
@@ -297,10 +203,10 @@ function App() {
       <NavBar items={navItems} activeTab={activeTab} setActiveTab={setActiveTab} />
       
       <div className="pt-20 px-8 flex-1 flex gap-10 overflow-hidden">
-        {activeTab === "Home" && <HomeSection logs={logs} setLogs={setLogs} activeFolders={activeFolders} setActiveFolders={setActiveFolders} />}
+        {activeTab === "Home" && <HomeSection watchStatus={watchStatus} logs={logs} setLogs={setLogs} activeFolders={activeFolders} setActiveFolders={setActiveFolders} />}
         {activeTab === "Chat" && <ChatSection activeChatId={activeChatId} setActiveChatId={setActiveChatId} />}
         {activeTab === "Work" && <WorkSection />}
-        {activeTab === "DB" && <DbSection onOpenChat={(id) => { setActiveChatId(id); setActiveTab("Chat"); }} />}
+        {activeTab === "DB" && <DbSection onOpenChat={(id) => { setActiveChatId(id); setActiveTab("Chat"); }} onChatDeleted={(id) => setActiveChatId(current => current === id ? null : current)} />}
         {activeTab === "Settings" && <SettingsSection />}
       </div>
     </div>

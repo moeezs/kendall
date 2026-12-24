@@ -3,15 +3,20 @@ import { mkdir } from "@tauri-apps/plugin-fs";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { SystemLog } from "../App";
 import { getDumpPath, kendallPath } from "../lib/paths";
+import { nameProblem, RESERVED_FOLDERS } from "../lib/names";
+import { describeFileError } from "../lib/errors";
+
+export type WatchStatus = "starting" | "active" | "failed";
 
 interface HomeProps {
+  watchStatus: WatchStatus;
   activeFolders: string[];
   setActiveFolders?: React.Dispatch<React.SetStateAction<string[]>>;
   logs: SystemLog[];
   setLogs: React.Dispatch<React.SetStateAction<SystemLog[]>>;
 }
 
-export function HomeSection({ activeFolders, setActiveFolders, logs, setLogs }: HomeProps) {
+export function HomeSection({ watchStatus, activeFolders, setActiveFolders, logs, setLogs }: HomeProps) {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
 
@@ -39,6 +44,12 @@ export function HomeSection({ activeFolders, setActiveFolders, logs, setLogs }: 
       setIsModalOpen(false);
       return;
     }
+    const isReserved = RESERVED_FOLDERS.some(f => f.toLowerCase() === folderName.toLowerCase());
+    const problem = nameProblem(folderName) ?? (isReserved ? `"${folderName}" is used by Kendall. Choose another name.` : null);
+    if (problem) {
+      alert(problem);
+      return;
+    }
 
     try {
       const newFolderPath = await kendallPath(folderName);
@@ -57,7 +68,7 @@ export function HomeSection({ activeFolders, setActiveFolders, logs, setLogs }: 
       }, ...prev]);
     } catch (err) {
       console.error(err);
-      alert("Failed to create folder. It might already exist.");
+      alert(`Couldn't create the folder. It might already exist. ${describeFileError(err)}`);
     } finally {
       setIsModalOpen(false);
       setNewFolderName("");
@@ -75,7 +86,7 @@ export function HomeSection({ activeFolders, setActiveFolders, logs, setLogs }: 
               <span className="material-symbols-outlined text-[#adc6ff] text-4xl" style={{ fontVariationSettings: "'FILL' 1" }}>auto_mode</span>
             </div>
             <span className="bg-[#adc6ff]/10 text-[#adc6ff] text-[10px] font-bold px-2 py-1 rounded tracking-widest uppercase z-10">
-              Auto-Sorting Active
+              {{ starting: "Starting Auto-Sort", active: "Auto-Sorting Active", failed: "Auto-Sorting Off" }[watchStatus]}
             </span>
           </div>
           <div className="z-10 relative">
@@ -126,7 +137,7 @@ export function HomeSection({ activeFolders, setActiveFolders, logs, setLogs }: 
         <div className="flex items-center justify-between mb-6">
           <h2 className="text-lg font-bold tracking-tight text-[#e7e5e5]">System Watch Log</h2>
           <span className="text-[10px] font-bold text-[#adc6ff] tracking-widest uppercase bg-[#adc6ff]/10 px-2 py-0.5 rounded">
-            Live Agent Active
+            {{ starting: "Starting", active: "Live Agent Active", failed: "Not Watching" }[watchStatus]}
           </span>
         </div>
         <div className="bg-[#202022] rounded-xl overflow-hidden border border-[#474848]/20 h-[25vh] overflow-y-auto">

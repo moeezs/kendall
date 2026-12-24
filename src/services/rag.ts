@@ -1,6 +1,8 @@
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import { generateEmbedding } from "./ai";
 import { getAllFiles } from "./database";
+import { buildHistory, type HistoryMessage } from "../lib/chatHistory";
+import { describeError } from "../lib/errors";
 
 // Cosine similarity function
 function cosineSimilarity(vecA: number[], vecB: number[]) {
@@ -52,7 +54,7 @@ export async function searchContext(query: string, topK: number = 3) {
 }
 
 // generation
-export async function askKendallOS(query: string, chatHistory: {role: string, content: string}[] = []) {
+export async function askKendallOS(query: string, chatHistory: HistoryMessage[] = []) {
   const apiKey = import.meta.env.VITE_GEMINI_API_KEY;
   if (!apiKey) throw new Error("Missing Gemini API Key. Please add it to your .env file.");
 
@@ -87,9 +89,8 @@ Rules:
   });
 
   const formattedHistory: { role: "user" | "model"; parts: { text: string }[] }[] = [];
-  const historySlice = chatHistory.slice(-10);
 
-  for (const msg of historySlice) {
+  for (const msg of buildHistory(chatHistory)) {
     formattedHistory.push({
       role: msg.role === "user" ? "user" : "model",
       parts: [{ text: msg.content }],
@@ -127,88 +128,68 @@ Rules:
       .map(c => c.path);
 
     return { answer: responseText, contextFiles };
-  } catch (err: any) {
+  } catch (err) {
     console.error("[rag] Gemini API Error:", err);
-    throw new Error(err.message || "Failed to contact Gemini API");
+    throw new Error(describeError(err, "Failed to contact Gemini API"));
   }
 }
 
-export async function categorizeFile(fileText: string, availableFolders: string[]) {
+/**
+ * Sorts up to a batch of files in one API call. Returns one suggestion per file, in the same
+ * order; a file the AI skipped is undefined. Throws if the AI can't be used, so the caller can
+ * leave the files where they are.
+ */
+export async function categorizeBatch(
+  files: { fileName: string; text: string }[],
+  availableFolders: string[],
+): Promise<unknown[]> {
+  if (files.length === 0) return [];
   const apiKey = import.meta.env.VITE_GEMINI_API_KEY;
-  if (!apiKey) return "Misc";
-  try {
-    const prompt = `
-      You are an automated file sorter.
-      Look at the following text extracted from a file, and determine which folder it belongs in.
-      
-      Available Folders: ${availableFolders.join(", ")}
-      
-      Reply with ONLY the exact name of the folder it belongs to. Do not add punctuation, explanations, or quotes.
-      If it does not clearly fit into any of the available folders, reply with exactly: Misc
-      
-      File Text (Preview):
-      ${fileText.substring(0, 1500)}
-    `;
+  if (!apiKey) throw new Error("No AI key is set up.");
 
-    const genAI = new GoogleGenerativeAI(apiKey);
-    const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash-lite" }); 
-    const result = await model.generateContent(prompt);
-    return result.response.text().trim();
-    
-  } catch (error) {
-    console.error("Sorting error:", error);
-    return "Random";
-  }
-}
+  const filePreviews = files.map((f, id) => ({
+    id,
+    fileName: f.fileName,
+    textPreview: f.text.substring(0, 1000),
+  }));
 
-// Batch Auto-Sort (Handles 15+ files in 1 API Call)
-export async function categorizeBatch(files: { fileName: string, text: string }[], availableFolders: string[]): Promise<Record<string, string>> {
-  const apiKey = import.meta.env.VITE_GEMINI_API_KEY;
-  if (!apiKey) {
-    return files.reduce((acc, f) => ({ ...acc, [f.fileName]: "Misc" }), {});
-  }
-  
-  if (files.length === 0) return {};
-
-  try {
-    const filePreviews = files.map(f => ({
-      fileName: f.fileName,
-      textPreview: f.text.substring(0, 1000)
-    }));
-
-    const prompt = `
+  const prompt = `
       You are an automated file sorter processing a batch of files.
-      Determine which folder each file belongs in based on its text preview.
+      Determine which folder each file belongs in based on its name and text preview.
       
       Available Folders: ${availableFolders.join(", ")}
       
       If a file doesn't clearly fit into any folder, map it to: Misc
       
-      Respond STRICTLY with a raw JSON object mapping the exact fileName to the target folder string. 
-      Do NOT include markdown formatting like \`\`\`json. Just the raw JSON object.
-      Example: {"annual_report.pdf": "Work", "grocery_receipt.jpg": "Misc"}
+      Respond STRICTLY with a raw JSON object mapping each file's id to the target folder string.
+      Include every id. Do NOT include markdown formatting like \`\`\`json. Just the raw JSON object.
+      Example: {"0": "Work", "1": "Misc"}
 
       Files to categorize:
       ${JSON.stringify(filePreviews, null, 2)}
     `;
 
-    const genAI = new GoogleGenerativeAI(apiKey);
-    const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash-lite" }); 
-    const result = await model.generateContent(prompt);
-    let responseText = result.response.text().trim();
-    
-    // Clean up potential markdown formatting if the model slipped up
-    if (responseText.startsWith("\`\`\`json")) {
-      responseText = responseText.replace(/^\`\`\`json/, "").replace(/\`\`\`$/, "").trim();
-    } else if (responseText.startsWith("\`\`\`")) {
-      responseText = responseText.replace(/^\`\`\`/, "").replace(/\`\`\`$/, "").trim();
-    }
+  const genAI = new GoogleGenerativeAI(apiKey);
+  const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash-lite" }, { timeout: 60_000 });
+  const result = await model.generateContent(prompt);
+  // Clean up potential markdown formatting if the model slipped up
+  const responseText = result.response
+    .text()
+    .trim()
+    .replace(/^```(?:json)?\s*/, "")
+    .replace(/\s*```$/, "");
 
-    return JSON.parse(responseText);
-  } catch (error) {
-    console.error("Batch sorting error:", error);
-    return files.reduce((acc, f) => ({ ...acc, [f.fileName]: "Misc" }), {});
+  let answers: unknown;
+  try {
+    answers = JSON.parse(responseText);
+  } catch {
+    answers = null;
   }
+  if (!answers || typeof answers !== "object") {
+    throw new Error("Its answer couldn't be understood.");
+  }
+  const byId = new Map(Object.entries(answers));
+  return files.map((_, id) => byId.get(String(id)));
 }
 
 // ── Agentic Document Generation ──
@@ -348,9 +329,9 @@ Write this section now. Be thorough and substantive.`;
       const sectionResult = await writer.generateContent(sectionPrompt);
       const sectionText = sectionResult.response.text().trim();
       writtenSections.push(sectionText);
-    } catch (err: any) {
+    } catch (err) {
       console.error(`[agent] Failed to write section "${section.heading}":`, err);
-      writtenSections.push(`[This section could not be generated: ${err.message}]`);
+      writtenSections.push(`[This section could not be generated: ${describeError(err)}]`);
     }
   }
 
@@ -441,9 +422,9 @@ Apply the revision instructions above. Change only what is specified — preserv
   try {
     const result = await reviser.generateContent(revisionPromptText);
     revised = result.response.text().trim();
-  } catch (err: any) {
+  } catch (err) {
     console.error("[agent] Revision failed:", err);
-    throw new Error(err.message || "Revision failed");
+    throw new Error(describeError(err, "Revision failed"));
   }
 
   onStep({ phase: "done", message: "Revision complete." });

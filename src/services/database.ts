@@ -1,13 +1,65 @@
 import Database from "@tauri-apps/plugin-sql";
 
-let dbInstance: Database | null = null;
+let dbPromise: Promise<Database> | null = null;
 
-export async function getDb(): Promise<Database> {
-  if (!dbInstance) {
-    dbInstance = await Database.load("sqlite:kendall.db");
-    await initDb(dbInstance);
+/** Resolves once the tables exist. Concurrent callers share one init; a failed one is retried. */
+export function getDb(): Promise<Database> {
+  if (!dbPromise) {
+    const attempt = openDb();
+    dbPromise = attempt;
+    attempt.catch(() => {
+      if (dbPromise === attempt) dbPromise = null;
+    });
   }
-  return dbInstance;
+  return dbPromise;
+}
+
+async function openDb(): Promise<Database> {
+  const db = await Database.load("sqlite:kendall.db");
+  await initDb(db);
+  return db;
+}
+
+/** Column names of a table, or an empty list if it doesn't exist. */
+async function getColumns(db: Database, table: string): Promise<string[]> {
+  const rows = await db.select<{ name: string }[]>(
+    `SELECT name FROM pragma_table_info('${table}')`,
+  );
+  return rows.map((r) => r.name);
+}
+
+/**
+ * Creates project_files. A table left by an early version with other columns is renamed first and
+ * its links are copied over. Each step can be repeated, so an interrupted run finishes next launch.
+ */
+async function initProjectFiles(db: Database) {
+  const columns = await getColumns(db, "project_files");
+  if (columns.length > 0 && !(columns.includes("project_id") && columns.includes("file_id"))) {
+    await db.execute("ALTER TABLE project_files RENAME TO project_files_legacy");
+  }
+
+  await db.execute(`
+    CREATE TABLE IF NOT EXISTS project_files (
+      project_id TEXT NOT NULL,
+      file_id INTEGER NOT NULL,
+      PRIMARY KEY (project_id, file_id),
+      FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+      FOREIGN KEY(file_id) REFERENCES files(id) ON DELETE CASCADE
+    );
+  `);
+
+  const legacy = await getColumns(db, "project_files_legacy");
+  const pathColumn = ["file_path", "path"].find((c) => legacy.includes(c));
+  // If the old rows can't be matched to files, the legacy table is kept rather than lost.
+  if (!legacy.includes("project_id") || !pathColumn) return;
+  await db.execute(`
+    INSERT OR IGNORE INTO project_files (project_id, file_id)
+    SELECT old.project_id, f.id
+    FROM project_files_legacy old
+    JOIN files f ON f.path = old.${pathColumn}
+    JOIN projects p ON p.id = old.project_id
+  `);
+  await db.execute("DROP TABLE project_files_legacy");
 }
 
 async function initDb(db: Database) {
@@ -51,23 +103,7 @@ async function initDb(db: Database) {
     );
   `);
 
-  // Migration: ensure project_files has the correct schema.
-  // A previous version may have created it with different columns.
-  try {
-    await db.select("SELECT file_id FROM project_files LIMIT 0");
-  } catch {
-    await db.execute("DROP TABLE IF EXISTS project_files");
-  }
-
-  await db.execute(`
-    CREATE TABLE IF NOT EXISTS project_files (
-      project_id TEXT NOT NULL,
-      file_id INTEGER NOT NULL,
-      PRIMARY KEY (project_id, file_id),
-      FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
-      FOREIGN KEY(file_id) REFERENCES files(id) ON DELETE CASCADE
-    );
-  `);
+  await initProjectFiles(db);
 
   // Ensure settings table exists (can also be created by the server)
   await db.execute(`

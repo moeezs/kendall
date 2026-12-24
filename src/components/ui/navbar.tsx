@@ -11,12 +11,11 @@ interface NavItem {
 
 interface NavBarProps {
     items: NavItem[]
-    className?: string
     activeTab: string
     setActiveTab: (tab: string) => void
 }
 
-export function NavBar({ items, className, activeTab, setActiveTab }: NavBarProps) {
+export function NavBar({ items, activeTab, setActiveTab }: NavBarProps) {
     const [, setIsMobile] = useState(false)
 
     useEffect(() => {

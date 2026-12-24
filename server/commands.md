@@ -114,7 +114,7 @@ These still work if you prefer explicit commands. They're available in Telegram'
 | `/reset`                 | Clear current conversation |
 | `/projects`              | List projects              |
 | `/newproject <name>`     | Create a project           |
-| `/deleteproject <name>`  | Delete a project           |
+| `/deleteproject <name>`  | Delete a project (asks first) |
 | `/project <name>`        | Select/view a project      |
 | `/files`                 | List linked files          |
 | `/link <query>`          | Link a file                |
@@ -162,6 +162,7 @@ Kendall: [PDF file attached]
 
 ## Notes
 
+- Deleting a project always asks you to press a button first. Its folder goes to the Trash.
 - The bot is restricted to your Telegram user ID only (configured in `server/.env`).
 - Files must be indexed by the desktop app first (drop into `~/Desktop/kendall/Dump/`).
 - Multi-page PDFs are fully supported (no content cutoff).

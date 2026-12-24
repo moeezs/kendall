@@ -2,7 +2,12 @@ import { useEffect, useState, useMemo } from "react";
 import { getAllFilesMetadata, deleteFileRecord, getChats, deleteChat } from "../services/database";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 
-export function DbSection({ onOpenChat }: { onOpenChat?: (id: string) => void }) {
+interface DbSectionProps {
+  onOpenChat?: (id: string) => void;
+  onChatDeleted?: (id: string) => void;
+}
+
+export function DbSection({ onOpenChat, onChatDeleted }: DbSectionProps) {
   const [activeTab, setActiveTab] = useState<"files" | "chats">("files");
   const [dbFiles, setDbFiles] = useState<any[]>([]);
   const [chatList, setChatList] = useState<any[]>([]);
@@ -157,7 +162,7 @@ export function DbSection({ onOpenChat }: { onOpenChat?: (id: string) => void })
                     {(f.content_length || 0).toLocaleString()} chars
                   </span>
                 </div>
-                <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
                   <button
                     onClick={() => revealItemInDir(f.path)}
                     className="flex items-center justify-center w-7 h-7 text-[#acabab] hover:text-[#adc6ff] rounded-md hover:bg-[#18181b] transition-colors cursor-pointer"
@@ -230,10 +235,15 @@ export function DbSection({ onOpenChat }: { onOpenChat?: (id: string) => void })
                 <button
                   onClick={async (e) => {
                     e.stopPropagation();
-                    await deleteChat(c.id);
+                    try {
+                      await deleteChat(c.id);
+                      onChatDeleted?.(c.id);
+                    } catch (err) {
+                      console.error("Could not delete chat:", err);
+                    }
                     await refreshChats();
                   }}
-                  className="flex items-center justify-center w-7 h-7 text-red-400/60 hover:text-red-400 rounded-md hover:bg-[#18181b] opacity-0 group-hover:opacity-100 transition-all cursor-pointer shrink-0"
+                  className="flex items-center justify-center w-7 h-7 text-red-400/60 hover:text-red-400 rounded-md hover:bg-[#18181b] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-all cursor-pointer shrink-0"
                   title="Delete"
                 >
                   <span className="material-symbols-outlined text-[16px] leading-none">delete</span>

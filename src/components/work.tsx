@@ -1,10 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { Command, type Child } from "@tauri-apps/plugin-shell";
-import { invoke } from "@tauri-apps/api/core";
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { writeFile, mkdir, remove } from "@tauri-apps/plugin-fs";
+import { writeFile, mkdir } from "@tauri-apps/plugin-fs";
 import { kendallPath } from "../lib/paths";
-import { getAllSettings } from "../services/settings";
+import { nameProblem } from "../lib/names";
+import { getBotStatus, startBot, stopBot, trashProject, type BotStatus } from "../lib/native";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
   createProject, getProjects, deleteProject,
@@ -18,45 +16,48 @@ import { jsPDF } from "jspdf";
 // ── Bot constants ──
 
 const STATUS_PORT = 3721;
-const HEALTH_URL = `http://127.0.0.1:${STATUS_PORT}/health`;
 const POLL_INTERVAL = 3000;
+const POLL_INTERVAL_STARTING = 1000;
 
-type BotStatus = "running" | "stopped" | "starting" | "stopping" | "unknown";
+type BotState = BotStatus | "stopping" | "unknown";
 
-async function getServerScriptPath(): Promise<string> {
-  return invoke<string>("server_script_path");
+const BOT_LABELS: Record<BotState, string> = {
+  running: `Bot · :${STATUS_PORT}`,
+  starting: "Starting…",
+  stopping: "Stopping…",
+  stopped: "Bot offline",
+  failed: "Bot offline",
+  external: "Bot offline",
+  portInUse: "Bot offline",
+  unknown: "Bot offline",
+};
+
+const BOT_PROBLEMS: Partial<Record<BotState, string>> = {
+  failed: "The bot stopped unexpectedly. Check the Telegram token and user ID in Settings.",
+  external: `Port ${STATUS_PORT} is in use by a Kendall bot this app didn't start. Stop it where you started it.`,
+  portInUse: `Port ${STATUS_PORT} is in use by another program. Quit that program to use the bot.`,
+};
+
+/** Rust commands reject with a message that is ready to show. */
+function errorMessage(err: unknown): string {
+  return typeof err === "string" ? err : err instanceof Error ? err.message : String(err);
 }
 
-async function checkHealth(): Promise<boolean> {
-  try {
-    const res = await fetch(HEALTH_URL, { signal: AbortSignal.timeout(2000) });
-    return res.ok;
-  } catch {
-    return false;
-  }
+/** Two names that would be the same folder on a Mac. */
+function sameName(a: string, b: string): boolean {
+  const key = (name: string) => name.trim().normalize("NFC").toLowerCase();
+  return key(a) === key(b);
 }
 
-/** Kill whatever is listening on STATUS_PORT (works even without a child ref). */
-async function killByPort(): Promise<void> {
-  try {
-    // macOS / Linux: find PID on the port and kill it
-    const lsofCmd = Command.create("lsof", ["-ti", `:${STATUS_PORT}`]);
-    const lsofOutput = await lsofCmd.execute();
-    const pids = (lsofOutput.stdout || "").trim().split("\n").filter(Boolean);
-    for (const pid of pids) {
-      try {
-        await Command.create("kill", ["-9", pid.trim()]).execute();
-      } catch { /* already dead */ }
-    }
-  } catch { /* lsof not available or nothing running */ }
-}
-
-function StatusDot({ status }: { status: BotStatus }) {
-  const colors: Record<BotStatus, string> = {
+function StatusDot({ status }: { status: BotState }) {
+  const colors: Record<BotState, string> = {
     running: "bg-green-400",
     stopped: "bg-red-400",
     starting: "bg-yellow-400 animate-pulse",
     stopping: "bg-yellow-400 animate-pulse",
+    failed: "bg-red-400",
+    external: "bg-red-400",
+    portInUse: "bg-red-400",
     unknown: "bg-gray-400",
   };
   return (
@@ -68,8 +69,8 @@ function StatusDot({ status }: { status: BotStatus }) {
 
 export function WorkSection() {
   // Bot state
-  const [botStatus, setBotStatus] = useState<BotStatus>("unknown");
-  const childRef = useRef<Child | null>(null);
+  const [botStatus, setBotStatus] = useState<BotState>("unknown");
+  const [botError, setBotError] = useState<string | null>(null);
   const botActionRef = useRef(false); // prevents double-clicks / overlapping start-stop
 
   // Projects state
@@ -77,6 +78,11 @@ export function WorkSection() {
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [showNewProject, setShowNewProject] = useState(false);
   const [newProjectName, setNewProjectName] = useState("");
+  const [newProjectError, setNewProjectError] = useState<string | null>(null);
+  const [isCreating, setIsCreating] = useState(false);
+  const [projectToDelete, setProjectToDelete] = useState<any | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   // Project detail state
   const [projectFiles, setProjectFiles] = useState<any[]>([]);
@@ -94,42 +100,19 @@ export function WorkSection() {
 
   const activeProject = projects.find((p) => p.id === activeProjectId);
 
-  // Bot polling — runs continuously so we always know the real state
+  // Bot polling — the process lives in Rust, so this is always its real state
   useEffect(() => {
     let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
 
     async function poll() {
+      const status = await refreshBotStatus(() => cancelled);
       if (cancelled) return;
-      const alive = await checkHealth();
-      if (!cancelled) {
-        setBotStatus((prev) => {
-          // Don't override transitional states (starting/stopping)
-          if (prev === "starting" || prev === "stopping") return prev;
-          return alive ? "running" : "stopped";
-        });
-      }
+      timer = setTimeout(poll, status === "starting" ? POLL_INTERVAL_STARTING : POLL_INTERVAL);
     }
 
     poll();
-    const id = setInterval(poll, POLL_INTERVAL);
-    return () => { cancelled = true; clearInterval(id); };
-  }, []);
-
-  // Kill bot when app window closes
-  useEffect(() => {
-    let unlisten: (() => void) | null = null;
-    getCurrentWindow().onCloseRequested(async (event) => {
-      event.preventDefault();
-      // Always kill the bot on exit — try child ref first, then port-based kill as fallback
-      if (childRef.current) {
-        try { await childRef.current.kill(); } catch {}
-        childRef.current = null;
-      } else {
-        try { await killByPort(); } catch {}
-      }
-      await getCurrentWindow().destroy();
-    }).then((fn) => { unlisten = fn; });
-    return () => { if (unlisten) unlisten(); };
+    return () => { cancelled = true; clearTimeout(timer); };
   }, []);
 
   // Load projects on mount
@@ -168,42 +151,73 @@ export function WorkSection() {
     }
   }
 
-  async function handleCreateProject() {
-    const name = newProjectName.trim();
-    if (!name) return;
-    const id = crypto.randomUUID();
-    await createProject(id, name);
-
-    // Create project directory on disk
-    try {
-      const projectDir = await kendallPath("Projects", name);
-      await mkdir(projectDir, { recursive: true });
-    } catch (err) {
-      console.error("Failed to create project directory:", err);
-    }
-
-    setNewProjectName("");
+  function closeNewProject() {
     setShowNewProject(false);
-    await refreshProjects();
-    setActiveProjectId(id);
+    setNewProjectName("");
+    setNewProjectError(null);
   }
 
-  async function handleDeleteProject(id: string) {
-    // Get the project name before deleting so we can remove the directory
-    const project = projects.find((p) => p.id === id);
-    await deleteProject(id);
-
-    if (project) {
-      try {
-        const projectDir = await kendallPath("Projects", project.name);
-        await remove(projectDir, { recursive: true });
-      } catch (err) {
-        console.error("Failed to remove project directory:", err);
-      }
+  async function handleCreateProject() {
+    if (isCreating) return;
+    const name = newProjectName.trim();
+    const problem = nameProblem(name);
+    if (problem) {
+      setNewProjectError(problem);
+      return;
     }
 
-    if (activeProjectId === id) setActiveProjectId(null);
-    await refreshProjects();
+    setIsCreating(true);
+    try {
+      // Read the list again: the Telegram bot can add projects too
+      const existing = await getProjects();
+      if (existing.some((p) => sameName(p.name, name))) {
+        setNewProjectError("A project with that name already exists.");
+        return;
+      }
+
+      // Folder first, so a failure doesn't leave a project without one
+      await mkdir(await kendallPath("Projects", name), { recursive: true });
+      const id = crypto.randomUUID();
+      await createProject(id, name);
+
+      closeNewProject();
+      await refreshProjects();
+      setActiveProjectId(id);
+    } catch (err) {
+      setNewProjectError(`Couldn't create the project: ${errorMessage(err)}`);
+    } finally {
+      setIsCreating(false);
+    }
+  }
+
+  /** Why deleting this project leaves its folder alone, or null if the folder goes to the Trash. */
+  function keepsFolder(project: any, all: any[]): string | null {
+    if (nameProblem(project.name)) {
+      return "Its name isn't a valid folder name, so nothing on disk is touched.";
+    }
+    if (all.some((p) => p.id !== project.id && sameName(p.name, project.name))) {
+      return "Another project uses the same folder, so the folder stays.";
+    }
+    return null;
+  }
+
+  async function handleDeleteProject() {
+    const project = projectToDelete;
+    if (!project || isDeleting) return;
+    setIsDeleting(true);
+    setDeleteError(null);
+    try {
+      // Read the list again: the Telegram bot can add projects too
+      if (!keepsFolder(project, await getProjects())) await trashProject(project.name);
+      await deleteProject(project.id);
+      setProjectToDelete(null);
+      if (activeProjectId === project.id) setActiveProjectId(null);
+      await refreshProjects();
+    } catch (err) {
+      setDeleteError(`The project wasn't deleted. ${errorMessage(err)}`);
+    } finally {
+      setIsDeleting(false);
+    }
   }
 
   async function openFilePicker() {
@@ -345,133 +359,39 @@ export function WorkSection() {
   }
 
   // Bot controls
-  async function startBot() {
-    // Guard: don't start if already running or in transition
-    if (botActionRef.current) return;
-    const alreadyAlive = await checkHealth();
-    if (alreadyAlive) {
-      setBotStatus("running");
-      return;
-    }
-
-    botActionRef.current = true;
-    setBotStatus("starting");
+  async function refreshBotStatus(isStale = () => false): Promise<BotState> {
+    let status: BotState;
     try {
-      // Make sure nothing is already on the port
-      await killByPort();
-
-      const scriptPath = await getServerScriptPath();
-      const appId =
-        import.meta.env.VITE_KENDALL_APP_ID ??
-        import.meta.env.KENDALL_APP_ID;
-
-      if (!appId) {
-        console.error(
-          "KENDALL_APP_ID is not configured. Please set VITE_KENDALL_APP_ID (or KENDALL_APP_ID) in your environment."
-        );
-        if (typeof window !== "undefined") {
-          window.alert(
-            "Unable to start Kendall bot: KENDALL_APP_ID is not configured.\n\n" +
-            "Please set VITE_KENDALL_APP_ID (or KENDALL_APP_ID) in your environment and restart the application."
-          );
-        }
-        setBotStatus("stopped");
-        botActionRef.current = false;
-        return;
-      }
-      const settings = await getAllSettings();
-      const command = Command.create("node", [scriptPath], {
-        env: {
-          KENDALL_APP_ID: import.meta.env.VITE_KENDALL_APP_ID || "com.moeez.kendall",
-          TELEGRAM_BOT_TOKEN: settings.telegram_bot_token,
-          TELEGRAM_ALLOWED_USER_ID: settings.telegram_allowed_user_id,
-          GEMINI_API_KEY: settings.gemini_api_key,
-          OLLAMA_URL: settings.ollama_url,
-        },
-      });
-      command.stdout.on("data", (line) => {
-        console.log("[bot stdout]", line);
-        if (line.includes("✅ Kendall Telegram bot running")) setBotStatus("running");
-      });
-      command.stderr.on("data", (line) => console.error("[bot stderr]", line));
-      const child = await command.spawn();
-      childRef.current = child;
-
-      // Wait for health endpoint to confirm it's up
-      let attempts = 0;
-      const wait = setInterval(async () => {
-        attempts++;
-        const alive = await checkHealth();
-        if (alive) {
-          clearInterval(wait);
-          setBotStatus("running");
-          botActionRef.current = false;
-        } else if (attempts >= 20) {
-          clearInterval(wait);
-          setBotStatus("stopped");
-          botActionRef.current = false;
-        }
-      }, 1000);
+      status = await getBotStatus();
     } catch (err) {
-      console.error("Failed to start bot:", err);
-      setBotStatus("stopped");
+      console.error("Failed to read the bot status:", err);
+      status = "unknown";
+    }
+    // While a click is being handled, that handler sets the status
+    if (!isStale() && !botActionRef.current) setBotStatus(status);
+    return status;
+  }
+
+  async function handleBotClick() {
+    if (botActionRef.current) return;
+    const stopping = botStatus === "running" || botStatus === "starting";
+    botActionRef.current = true;
+    setBotError(null);
+    setBotStatus(stopping ? "stopping" : "starting");
+    try {
+      await (stopping ? stopBot() : startBot());
+    } catch (err) {
+      setBotError(errorMessage(err));
+    } finally {
       botActionRef.current = false;
     }
+    await refreshBotStatus();
   }
 
-  async function stopBot() {
-    // Guard: don't stop if already stopped or in transition
-    if (botActionRef.current) return;
-    const alreadyDead = !(await checkHealth());
-    if (alreadyDead) {
-      setBotStatus("stopped");
-      childRef.current = null;
-      return;
-    }
-
-    botActionRef.current = true;
-    setBotStatus("stopping");
-    try {
-      // Try child ref first, then port-based kill as fallback
-      if (childRef.current) {
-        try { await childRef.current.kill(); } catch {}
-        childRef.current = null;
-      } else {
-        await killByPort();
-      }
-
-      // Wait for health endpoint to confirm it's down
-      let attempts = 0;
-      const wait = setInterval(async () => {
-        attempts++;
-        const alive = await checkHealth();
-        if (!alive) {
-          clearInterval(wait);
-          setBotStatus("stopped");
-          botActionRef.current = false;
-        } else if (attempts >= 10) {
-          // Force kill didn't work — try harder
-          await killByPort();
-          clearInterval(wait);
-          setBotStatus("stopped");
-          botActionRef.current = false;
-        }
-      }, 500);
-    } catch (err) {
-      console.error("Failed to stop bot:", err);
-      setBotStatus("stopped");
-      botActionRef.current = false;
-    }
-  }
-
-  function handleBotClick() {
-    if (botStatus === "running") stopBot();
-    else if (botStatus === "stopped") startBot();
-  }
-
-  const botLabel = botStatus === "running" ? `Bot · :${STATUS_PORT}` : botStatus === "starting" ? "Starting…" : botStatus === "stopping" ? "Stopping…" : "Bot offline";
-  const botClickable = botStatus === "running" || botStatus === "stopped";
-  const botTitle = botStatus === "running" ? `Telegram bot running on port ${STATUS_PORT} — click to stop` : botStatus === "stopped" ? "Telegram bot stopped — click to start" : "";
+  const botLabel = BOT_LABELS[botStatus];
+  const botProblem = BOT_PROBLEMS[botStatus] ?? botError;
+  const botClickable = ["running", "starting", "stopped", "failed"].includes(botStatus);
+  const botTitle = botStatus === "running" ? `Telegram bot running on port ${STATUS_PORT} — click to stop` : botStatus === "starting" ? "Telegram bot starting — click to stop" : botClickable ? "Telegram bot stopped — click to start" : "";
 
   const filteredPickerFiles = allFiles.filter((f) => {
     if (!fileSearch.trim()) return true;
@@ -512,7 +432,7 @@ export function WorkSection() {
               <span className="material-symbols-outlined text-sm shrink-0">folder_open</span>
               <span className="truncate flex-1 font-medium">{p.name}</span>
               <button
-                onClick={(e) => { e.stopPropagation(); handleDeleteProject(p.id); }}
+                onClick={(e) => { e.stopPropagation(); setDeleteError(null); setProjectToDelete(p); }}
                 className="hidden group-hover:flex items-center justify-center w-5 h-5 text-red-400/60 hover:text-red-400 rounded transition-colors cursor-pointer shrink-0"
                 title="Delete project"
               >
@@ -524,6 +444,9 @@ export function WorkSection() {
 
         {/* Bot toggle — bottom of sidebar */}
         <div className="shrink-0 mt-3 pt-3 pb-3 border-t border-[#474848]/20">
+          {botProblem && (
+            <p className="text-xs text-red-400 bg-red-500/10 px-3 py-2 rounded-lg mb-2">{botProblem}</p>
+          )}
           <button
             onClick={botClickable ? handleBotClick : undefined}
             title={botTitle}
@@ -795,22 +718,58 @@ export function WorkSection() {
               autoFocus
               placeholder="Project name"
               value={newProjectName}
-              onChange={(e) => setNewProjectName(e.target.value)}
+              onChange={(e) => { setNewProjectName(e.target.value); setNewProjectError(null); }}
               onKeyDown={(e) => e.key === "Enter" && handleCreateProject()}
               className="w-full bg-[#202022] border border-[#474848]/30 rounded-lg p-3 text-[#e7e5e5] placeholder:text-[#acabab] focus:outline-none focus:border-[#adc6ff] transition-colors mb-6"
             />
+            {newProjectError && (
+              <p className="text-xs text-red-400 bg-red-500/10 px-3 py-2 rounded-lg mb-4">{newProjectError}</p>
+            )}
             <div className="flex items-center justify-end gap-3">
               <button
-                onClick={() => { setShowNewProject(false); setNewProjectName(""); }}
+                onClick={closeNewProject}
                 className="px-4 py-2 text-sm font-semibold text-[#acabab] hover:text-[#e7e5e5] transition-colors cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 onClick={handleCreateProject}
-                className="px-4 py-2 bg-[#adc6ff] text-[#003d87] text-sm font-bold rounded-lg hover:bg-[#97b9ff] transition-colors cursor-pointer"
+                disabled={isCreating}
+                className="px-4 py-2 bg-[#adc6ff] text-[#003d87] text-sm font-bold rounded-lg hover:bg-[#97b9ff] transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
               >
                 Create
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Delete Project Modal ── */}
+      {projectToDelete && (
+        <div className="fixed inset-0 z-100 flex items-center justify-center bg-black/50 backdrop-blur-sm">
+          <div className="bg-[#18181b] border border-[#474848]/30 rounded-xl p-6 w-full max-w-sm shadow-2xl">
+            <h3 className="text-lg font-bold text-[#e7e5e5] mb-4 break-words">Delete “{projectToDelete.name}”?</h3>
+            <p className="text-sm text-[#acabab] mb-6">
+              {keepsFolder(projectToDelete, projects) ?? "Its folder goes to the Trash."}{" "}
+              Files linked to it stay where they are.
+            </p>
+            {deleteError && (
+              <p className="text-xs text-red-400 bg-red-500/10 px-3 py-2 rounded-lg mb-4">{deleteError}</p>
+            )}
+            <div className="flex items-center justify-end gap-3">
+              <button
+                onClick={() => setProjectToDelete(null)}
+                disabled={isDeleting}
+                className="px-4 py-2 text-sm font-semibold text-[#acabab] hover:text-[#e7e5e5] transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleDeleteProject}
+                disabled={isDeleting}
+                className="px-4 py-2 bg-[#adc6ff] text-[#003d87] text-sm font-bold rounded-lg hover:bg-[#97b9ff] transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+              >
+                {isDeleting ? "Deleting…" : "Delete"}
               </button>
             </div>
           </div>

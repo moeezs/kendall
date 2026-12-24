@@ -1,5 +1,6 @@
 import { desktopDir, join } from "@tauri-apps/api/path";
 import { getSetting } from "../services/settings";
+import { allowKendallHome } from "./native";
 
 // Resolves the kendall home directory.
 // Falls back to ~/Desktop/kendall if not configured.
@@ -26,11 +27,11 @@ export async function getProjectsDir(): Promise<string> {
   return kendallPath("Projects");
 }
 
-// Helper: ensure kendall home + Dump folder exist
+// Helper: get access to kendall home, and ensure it and the Dump folder exist
 export async function ensureKendallDirs(): Promise<void> {
+  // Creates the home if it's missing. File access is refused until this is done.
+  await allowKendallHome();
   const { exists, mkdir } = await import("@tauri-apps/plugin-fs");
-  const home = await getKendallHome();
   const dump = await getDumpPath();
-  if (!(await exists(home))) await mkdir(home);
   if (!(await exists(dump))) await mkdir(dump);
 }
