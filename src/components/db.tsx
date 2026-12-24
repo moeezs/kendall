@@ -1,99 +1,95 @@
-import { useEffect, useState, useMemo } from "react";
-import { getAllFilesMetadata, deleteFileRecord, getChats, deleteChat } from "../services/database";
+import { useEffect, useState } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { fileIcon } from "../lib/utils";
+import {
+  deleteChat,
+  deleteFileRecord,
+  getAllFilesMetadata,
+  getChats,
+  type Chat,
+  type FileInfo,
+} from "../services/database";
 
-export function DbSection({ onOpenChat }: { onOpenChat?: (id: string) => void }) {
+const TABS = [
+  { id: "files", label: "Embeddings" },
+  { id: "chats", label: "Chats" },
+] as const;
+
+function parentFolder(path: string): string {
+  return path.split("/").slice(-2, -1)[0] ?? "";
+}
+
+interface DbSectionProps {
+  onOpenChat: (id: string) => void;
+  onChatDeleted: (id: string) => void;
+}
+
+export function DbSection({ onOpenChat, onChatDeleted }: DbSectionProps) {
   const [activeTab, setActiveTab] = useState<"files" | "chats">("files");
-  const [dbFiles, setDbFiles] = useState<any[]>([]);
-  const [chatList, setChatList] = useState<any[]>([]);
+  const [files, setFiles] = useState<FileInfo[]>([]);
+  const [chats, setChats] = useState<Chat[]>([]);
   const [fileSearch, setFileSearch] = useState("");
   const [chatSearch, setChatSearch] = useState("");
-  const [dirFilter, setDirFilter] = useState("all");
+  const [folder, setFolder] = useState("all");
+
+  async function refresh() {
+    try {
+      if (activeTab === "files") setFiles(await getAllFilesMetadata());
+      else setChats(await getChats());
+    } catch (err) {
+      console.error(`Failed to load ${activeTab}:`, err);
+    }
+  }
 
   useEffect(() => {
-    if (activeTab === "files") refreshDbFiles();
-    else refreshChats();
+    refresh();
   }, [activeTab]);
 
-  const refreshDbFiles = async () => {
+  async function removeFile(id: number) {
     try {
-      const files = await getAllFilesMetadata();
-      setDbFiles(files);
+      await deleteFileRecord(id);
     } catch (err) {
-      console.error("Failed to load DB files:", err);
+      console.error("Could not delete file:", err);
     }
-  };
+    await refresh();
+  }
 
-  const refreshChats = async () => {
+  async function removeChat(id: string) {
     try {
-      const chats = await getChats();
-      setChatList(chats);
+      await deleteChat(id);
+      onChatDeleted(id);
     } catch (err) {
-      console.error("Failed to load DB chats:", err);
+      console.error("Could not delete chat:", err);
     }
-  };
+    await refresh();
+  }
 
-  // Extract unique directory names from file paths
-  const directories = useMemo(() => {
-    const dirs = new Set<string>();
-    dbFiles.forEach((f) => {
-      const parts = f.path.replace(/\\/g, "/").split("/");
-      // Get the parent folder name (second to last segment)
-      if (parts.length >= 2) dirs.add(parts[parts.length - 2]);
-    });
-    return Array.from(dirs).sort();
-  }, [dbFiles]);
-
-  // Filtered file list
-  const filteredFiles = useMemo(() => {
-    let list = dbFiles;
-    if (fileSearch.trim()) {
-      const q = fileSearch.toLowerCase();
-      list = list.filter(
-        (f) => f.filename.toLowerCase().includes(q) || f.path.toLowerCase().includes(q)
-      );
-    }
-    if (dirFilter !== "all") {
-      list = list.filter((f) => f.path.replace(/\\/g, "/").includes(`/${dirFilter}/`));
-    }
-    return list;
-  }, [dbFiles, fileSearch, dirFilter]);
-
-  // Filtered chat list
-  const filteredChats = useMemo(() => {
-    if (!chatSearch.trim()) return chatList;
-    const q = chatSearch.toLowerCase();
-    return chatList.filter((c) => c.title.toLowerCase().includes(q));
-  }, [chatList, chatSearch]);
+  const folders = [...new Set(files.map((file) => parentFolder(file.path)))].filter(Boolean).sort();
+  const fileQuery = fileSearch.trim().toLowerCase();
+  const matchingFiles = files.filter(
+    ({ path }) => path.toLowerCase().includes(fileQuery) && (folder === "all" || path.includes(`/${folder}/`)),
+  );
+  const chatQuery = chatSearch.trim().toLowerCase();
+  const matchingChats = chats.filter((chat) => chat.title.toLowerCase().includes(chatQuery));
 
   return (
     <div className="flex-1 overflow-y-auto bg-[#18181b] text-[#e7e5e5] pb-12">
-      {/* Header */}
       <div className="flex items-center justify-between pt-4 mb-8">
         <div className="flex items-center gap-3">
-          <button
-            onClick={() => setActiveTab("files")}
-            className={`px-4 py-2 text-sm font-bold rounded-full transition-colors cursor-pointer ${
-              activeTab === "files"
-                ? "bg-[#adc6ff]/10 text-[#adc6ff]"
-                : "text-[#acabab] hover:text-[#e7e5e5]"
-            }`}
-          >
-            Embeddings
-          </button>
-          <button
-            onClick={() => setActiveTab("chats")}
-            className={`px-4 py-2 text-sm font-bold rounded-full transition-colors cursor-pointer ${
-              activeTab === "chats"
-                ? "bg-[#adc6ff]/10 text-[#adc6ff]"
-                : "text-[#acabab] hover:text-[#e7e5e5]"
-            }`}
-          >
-            Chats
-          </button>
+          {TABS.map(({ id, label }) => (
+            <button
+              key={id}
+              onClick={() => setActiveTab(id)}
+              className={`px-4 py-2 text-sm font-bold rounded-full transition-colors cursor-pointer ${
+                activeTab === id ? "bg-[#adc6ff]/10 text-[#adc6ff]" : "text-[#acabab] hover:text-[#e7e5e5]"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
         <button
-          onClick={activeTab === "files" ? refreshDbFiles : refreshChats}
+          onClick={refresh}
           className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#acabab] hover:text-[#e7e5e5] bg-[#202022] hover:bg-[#28282a] rounded-full border border-[#474848]/20 transition-colors cursor-pointer"
         >
           <span className="material-symbols-outlined text-sm">refresh</span>
@@ -101,79 +97,57 @@ export function DbSection({ onOpenChat }: { onOpenChat?: (id: string) => void })
         </button>
       </div>
 
-      {/* Files Tab */}
-      {activeTab === "files" && (
-        dbFiles.length === 0 ? (
-          <div className="flex flex-col items-center justify-center pt-24 opacity-60">
-            <span className="material-symbols-outlined text-5xl text-[#acabab] mb-4">database</span>
-            <p className="text-[#acabab] text-sm">No files indexed yet.</p>
-            <p className="text-[#acabab]/50 text-xs mt-1">Drop files into Dump to get started.</p>
-          </div>
+      {activeTab === "files" &&
+        (files.length === 0 ? (
+          <EmptyState icon="database" title="No files indexed yet." hint="Drop files into Dump to get started." />
         ) : (
           <div className="space-y-2">
-            {/* Search + Filter bar */}
             <div className="flex items-center gap-2 mb-3">
-              <div className="flex-1 flex items-center gap-2 border border-[#474848]/30 rounded-lg px-3 h-9">
-                <span className="material-symbols-outlined text-sm text-[#acabab]">search</span>
-                <input
-                  type="text"
-                  placeholder="Search files..."
-                  value={fileSearch}
-                  onChange={(e) => setFileSearch(e.target.value)}
-                  style={{ background: 'transparent' }}
-                  className="flex-1 text-xs text-[#e7e5e5] placeholder:text-[#acabab]/50 outline-none caret-[#adc6ff] border-none"
-                />
-              </div>
+              <SearchBox placeholder="Search files..." value={fileSearch} onChange={setFileSearch} />
               <select
-                value={dirFilter}
-                onChange={(e) => setDirFilter(e.target.value)}
+                value={folder}
+                onChange={(e) => setFolder(e.target.value)}
                 className="bg-[#202022] text-xs text-[#acabab] border border-[#474848]/20 rounded-lg px-3 h-9 outline-none cursor-pointer hover:text-[#e7e5e5] transition-colors appearance-none"
               >
                 <option value="all">All folders</option>
-                {directories.map((d) => (
-                  <option key={d} value={d}>{d}</option>
+                {folders.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
                 ))}
               </select>
               <span className="text-[10px] text-[#acabab]/50 font-mono whitespace-nowrap">
-                {filteredFiles.length}/{dbFiles.length}
+                {matchingFiles.length}/{files.length}
               </span>
             </div>
 
-            {/* File rows — compact single-line */}
-            {filteredFiles.map((f) => (
+            {matchingFiles.map((file) => (
               <div
-                key={f.id}
+                key={file.id}
                 className="group flex items-center gap-3 bg-[#202022] rounded-lg px-4 py-2.5 border border-transparent hover:border-[#474848]/20 hover:bg-[#28282a] transition-all"
               >
                 <span className="material-symbols-outlined text-[#acabab] group-hover:text-[#adc6ff] transition-colors text-base shrink-0">
-                  {f.filename.endsWith(".pdf") ? "description" : f.filename.match(/\.(png|jpg|jpeg)$/i) ? "image" : "article"}
+                  {fileIcon(file.filename)}
                 </span>
                 <div className="min-w-0 flex-1 flex items-center gap-3">
-                  <span className="text-sm font-medium text-[#e7e5e5] truncate">{f.filename}</span>
+                  <span className="text-sm font-medium text-[#e7e5e5] truncate">{file.filename}</span>
                   <span className="text-[10px] text-[#acabab]/30 shrink-0 bg-[#28282a] px-1.5 py-0.5 rounded">
-                    {f.path.replace(/\\/g, "/").split("/").slice(-2, -1)[0]}
+                    {parentFolder(file.path)}
                   </span>
                   <span className="text-[10px] text-[#acabab]/40 font-mono shrink-0">
-                    {(f.content_length || 0).toLocaleString()} chars
+                    {(file.content_length || 0).toLocaleString()} chars
                   </span>
                 </div>
-                <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
                   <button
-                    onClick={() => revealItemInDir(f.path)}
+                    onClick={() => revealItemInDir(file.path)}
                     className="flex items-center justify-center w-7 h-7 text-[#acabab] hover:text-[#adc6ff] rounded-md hover:bg-[#18181b] transition-colors cursor-pointer"
                     title="Reveal in Finder"
                   >
                     <span className="material-symbols-outlined text-[16px] leading-none">open_in_new</span>
                   </button>
                   <button
-                    onClick={async () => {
-                      try {
-                        await deleteFileRecord(f.id);
-                        await refreshDbFiles();
-                      } catch (err) {
-                        console.error("Could not delete:", err);
-                      }
-                    }}
+                    onClick={() => removeFile(file.id)}
                     className="flex items-center justify-center w-7 h-7 text-red-400/60 hover:text-red-400 rounded-md hover:bg-[#18181b] transition-colors cursor-pointer"
                     title="Delete"
                   >
@@ -183,57 +157,43 @@ export function DbSection({ onOpenChat }: { onOpenChat?: (id: string) => void })
               </div>
             ))}
           </div>
-        )
-      )}
+        ))}
 
-      {/* Chats Tab */}
-      {activeTab === "chats" && (
-        chatList.length === 0 ? (
-          <div className="flex flex-col items-center justify-center pt-24 opacity-60">
-            <span className="material-symbols-outlined text-5xl text-[#acabab] mb-4">forum</span>
-            <p className="text-[#acabab] text-sm">No chat history yet.</p>
-            <p className="text-[#acabab]/50 text-xs mt-1">Start a conversation in the Chat tab.</p>
-          </div>
+      {activeTab === "chats" &&
+        (chats.length === 0 ? (
+          <EmptyState icon="forum" title="No chat history yet." hint="Start a conversation in the Chat tab." />
         ) : (
           <div className="space-y-2">
-            {/* Search bar */}
-            <div className="flex items-center gap-2 border border-[#474848]/30 rounded-lg px-3 h-9 mb-3">
-              <span className="material-symbols-outlined text-sm text-[#acabab]">search</span>
-              <input
-                type="text"
+            <div className="flex mb-3">
+              <SearchBox
                 placeholder="Search chats..."
                 value={chatSearch}
-                onChange={(e) => setChatSearch(e.target.value)}
-                style={{ background: 'transparent' }}
-                className="flex-1 text-xs text-[#e7e5e5] placeholder:text-[#acabab]/50 outline-none caret-[#adc6ff] border-none"
+                onChange={setChatSearch}
+                count={matchingChats.length}
               />
-              <span className="text-[10px] text-[#acabab]/50 font-mono">
-                {filteredChats.length}
-              </span>
             </div>
 
-            {filteredChats.map((c) => (
+            {matchingChats.map((chat) => (
               <div
-                key={c.id}
-                onClick={() => onOpenChat && onOpenChat(c.id)}
+                key={chat.id}
+                onClick={() => onOpenChat(chat.id)}
                 className="group flex items-center gap-3 bg-[#202022] rounded-lg px-4 py-2.5 border border-transparent hover:border-[#474848]/20 hover:bg-[#28282a] transition-all cursor-pointer"
               >
                 <span className="material-symbols-outlined text-[#acabab] group-hover:text-[#adc6ff] transition-colors text-base shrink-0">
-                  {c.id === "telegram-bot" ? "smart_toy" : "chat_bubble"}
+                  {chat.id === "telegram-bot" ? "smart_toy" : "chat_bubble"}
                 </span>
                 <div className="min-w-0 flex-1 flex items-center gap-3">
-                  <span className="text-sm font-medium text-[#e7e5e5] truncate">{c.title}</span>
+                  <span className="text-sm font-medium text-[#e7e5e5] truncate">{chat.title}</span>
                   <span className="text-[10px] text-[#acabab]/40 shrink-0">
-                    {new Date(c.created_at).toLocaleDateString(undefined, { month: "short", day: "numeric" })}
+                    {new Date(chat.created_at).toLocaleDateString(undefined, { month: "short", day: "numeric" })}
                   </span>
                 </div>
                 <button
-                  onClick={async (e) => {
+                  onClick={(e) => {
                     e.stopPropagation();
-                    await deleteChat(c.id);
-                    await refreshChats();
+                    removeChat(chat.id);
                   }}
-                  className="flex items-center justify-center w-7 h-7 text-red-400/60 hover:text-red-400 rounded-md hover:bg-[#18181b] opacity-0 group-hover:opacity-100 transition-all cursor-pointer shrink-0"
+                  className="flex items-center justify-center w-7 h-7 text-red-400/60 hover:text-red-400 rounded-md hover:bg-[#18181b] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-all cursor-pointer shrink-0"
                   title="Delete"
                 >
                   <span className="material-symbols-outlined text-[16px] leading-none">delete</span>
@@ -241,8 +201,40 @@ export function DbSection({ onOpenChat }: { onOpenChat?: (id: string) => void })
               </div>
             ))}
           </div>
-        )
-      )}
+        ))}
+    </div>
+  );
+}
+
+function EmptyState({ icon, title, hint }: { icon: string; title: string; hint: string }) {
+  return (
+    <div className="flex flex-col items-center justify-center pt-24 opacity-60">
+      <span className="material-symbols-outlined text-5xl text-[#acabab] mb-4">{icon}</span>
+      <p className="text-[#acabab] text-sm">{title}</p>
+      <p className="text-[#acabab]/50 text-xs mt-1">{hint}</p>
+    </div>
+  );
+}
+
+interface SearchBoxProps {
+  placeholder: string;
+  value: string;
+  onChange: (value: string) => void;
+  count?: number;
+}
+
+function SearchBox({ placeholder, value, onChange, count }: SearchBoxProps) {
+  return (
+    <div className="flex-1 flex items-center gap-2 border border-[#474848]/30 rounded-lg px-3 h-9">
+      <span className="material-symbols-outlined text-sm text-[#acabab]">search</span>
+      <input
+        type="text"
+        placeholder={placeholder}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="flex-1 bg-transparent text-xs text-[#e7e5e5] placeholder:text-[#acabab]/50 outline-none caret-[#adc6ff] border-none"
+      />
+      {count !== undefined && <span className="text-[10px] text-[#acabab]/50 font-mono">{count}</span>}
     </div>
   );
 }

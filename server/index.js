@@ -3,18 +3,32 @@ import { GoogleGenerativeAI } from "@google/generative-ai";
 import { pipeline } from "@huggingface/transformers";
 import BetterSqlite3 from "better-sqlite3";
 import os from "os";
-import http from "http";
 import fs from "fs";
 import { randomUUID } from "crypto";
 import { fileURLToPath } from "url";
-import { dirname, join } from "path";
+import { basename, dirname, extname, join } from "path";
 import { createRequire } from "module";
 import { config } from "dotenv";
 import PDFDocument from "pdfkit";
 import { Document, Packer, Paragraph, TextRun, HeadingLevel } from "docx";
+import { createConfirmations } from "./lib/confirmations.js";
+import { createHealthServer } from "./lib/health.js";
+import { loadHistory } from "./lib/history.js";
+import { safeReply, showTyping } from "./lib/messages.js";
+import { nameProblem } from "./lib/names.js";
+import { extractPdfText } from "./lib/pdf.js";
+import {
+  deleteProject,
+  ensureProjectFolder,
+  locateProject,
+  pickFormat,
+  withExtension,
+  writeFileIn,
+  writeNewFileIn,
+} from "./lib/safe-fs.js";
+import { runToolLoop } from "./lib/tools.js";
 
 const require = createRequire(import.meta.url);
-const pdfParse = require("pdf-parse");
 const mammoth = require("mammoth");
 
 // Load .env from the server directory
@@ -61,7 +75,6 @@ db.prepare(`INSERT OR IGNORE INTO chats (id, title) VALUES (?, ?)`).run(
   "Telegram Bot",
 );
 
-// ── Settings table ──
 db.prepare(
   `
   CREATE TABLE IF NOT EXISTS settings (
@@ -153,7 +166,6 @@ if (!Number.isFinite(ALLOWED_USER_ID)) {
   process.exit(1);
 }
 
-// ── LLM Abstraction Layer ──
 // Unified interface for Gemini and Ollama
 
 // Resolve which model to use for a given feature
@@ -283,6 +295,27 @@ function geminiToolsToOllamaTools(geminiTools) {
   return ollamaTools;
 }
 
+// Both providers' replies become { text, functionCalls: [{ name, args }] }
+function ollamaReply(messages, result) {
+  return {
+    text: result.message?.content || "",
+    functionCalls: (result.message?.tool_calls || []).map((call) => ({
+      name: call.function.name,
+      args: call.function.arguments || {},
+    })),
+    _ollamaMessages: [...messages, result.message],
+  };
+}
+
+function geminiReply(chat, response) {
+  const parts = response.candidates?.[0]?.content?.parts || [];
+  return {
+    text: response.text() || "",
+    functionCalls: parts.filter((p) => p.functionCall).map((p) => p.functionCall),
+    _geminiChat: chat,
+  };
+}
+
 // Unified LLM call that works with both providers
 // feature: "bot" | "chat" | "work" | "autosort" — determines which model to use
 async function llmChat(
@@ -316,24 +349,7 @@ async function llmChat(
 
     const result = await callOllamaChat(messages, ollamaOpts);
 
-    // Check for tool calls
-    if (result.message?.tool_calls && result.message.tool_calls.length > 0) {
-      const toolCall = result.message.tool_calls[0];
-      return {
-        text: result.message.content || "",
-        functionCall: {
-          name: toolCall.function.name,
-          args: toolCall.function.arguments || {},
-        },
-        _ollamaMessages: [...messages, result.message],
-      };
-    }
-
-    return {
-      text: result.message?.content || "",
-      functionCall: null,
-      _ollamaMessages: [...messages, result.message],
-    };
+    return ollamaReply(messages, result);
   }
 
   // Gemini provider
@@ -350,26 +366,11 @@ async function llmChat(
 
   const chat = genModel.startChat({ history: conversationHistory });
   const result = await chat.sendMessage(userMessage);
-  const response = result.response;
-
-  const candidate = response.candidates?.[0];
-  const parts = candidate?.content?.parts || [];
-  const functionCallPart = parts.find((p) => p.functionCall);
-
-  return {
-    text: response.text() || "",
-    functionCall: functionCallPart ? functionCallPart.functionCall : null,
-    _geminiChat: chat,
-  };
+  return geminiReply(chat, result.response);
 }
 
-// Continue a conversation after a function call result
-async function llmContinue(
-  prevResult,
-  functionName,
-  functionResponse,
-  options = {},
-) {
+// Continue a conversation with one result per function call, in call order
+async function llmContinue(prevResult, results, options = {}) {
   const settings = getAllSettings();
   const feature = options.feature || "bot";
   const provider = resolveProvider(feature);
@@ -377,10 +378,13 @@ async function llmContinue(
 
   if (provider === "ollama") {
     const messages = prevResult._ollamaMessages || [];
-    messages.push({
-      role: "tool",
-      content: JSON.stringify(functionResponse),
-    });
+    for (const { call, response } of results) {
+      messages.push({
+        role: "tool",
+        tool_name: call.name,
+        content: JSON.stringify(response),
+      });
+    }
 
     const ollamaOpts = { model };
     if (options.tools) {
@@ -389,43 +393,23 @@ async function llmContinue(
 
     const result = await callOllamaChat(messages, ollamaOpts);
 
-    if (result.message?.tool_calls && result.message.tool_calls.length > 0) {
-      const toolCall = result.message.tool_calls[0];
-      return {
-        text: result.message.content || "",
-        functionCall: {
-          name: toolCall.function.name,
-          args: toolCall.function.arguments || {},
-        },
-        _ollamaMessages: [...messages, result.message],
-      };
-    }
-
-    return {
-      text: result.message?.content || "",
-      functionCall: null,
-      _ollamaMessages: [...messages, result.message],
-    };
+    return ollamaReply(messages, result);
   }
 
   // Gemini
   const chat = prevResult._geminiChat;
   if (!chat) throw new Error("No Gemini chat session to continue");
 
-  const result = await chat.sendMessage([
-    { functionResponse: { name: functionName, response: functionResponse } },
-  ]);
-  const response = result.response;
-
-  const candidate = response.candidates?.[0];
-  const parts = candidate?.content?.parts || [];
-  const functionCallPart = parts.find((p) => p.functionCall);
-
-  return {
-    text: response.text() || "",
-    functionCall: functionCallPart ? functionCallPart.functionCall : null,
-    _geminiChat: chat,
-  };
+  const result = await chat.sendMessage(
+    results.map(({ call, response }) => ({
+      functionResponse: {
+        ...(call.id ? { id: call.id } : {}),
+        name: call.name,
+        response,
+      },
+    })),
+  );
+  return geminiReply(chat, result.response);
 }
 
 // Simple generation (no chat, no tools) — for document generation phases
@@ -525,75 +509,11 @@ async function searchContext(query, topK = 3) {
   });
 }
 
-// db helpers — chat message functions moved to session management below
-
-// gemini and rag — now uses LLM abstraction
-
-async function askKendall(userText) {
-  const allFiles = db
-    .prepare("SELECT id FROM files WHERE embedding IS NOT NULL")
-    .all();
-  const contexts = await searchContext(userText);
-
-  const contextBlock =
-    contexts.length > 0
-      ? contexts
-          .map(
-            (c) =>
-              `[Source: ${c.filename}]\n${(c.content || "").substring(0, 1500)}`,
-          )
-          .join("\n\n---\n\n")
-      : null;
-
-  const systemPrompt = `You are Kendall, a concise and friendly personal AI assistant with access to ${allFiles.length} indexed local files.
-
-Rules:
-- Be brief and conversational. You're on Telegram so keep it readable on a phone.
-- Write in plain text only. No markdown, no asterisks, no headers.
-- When asked about the user's data, use the file context to answer accurately.
-- If the provided context is not relevant to the question, ignore it and answer naturally.
-- ONLY reference files you actually used to form your answer.
-- Always end your response with exactly: USED_SOURCES: <comma-separated filenames> or USED_SOURCES: NONE`;
-
-  const history = loadCurrentHistory(20);
-
-  const userMessage = contextBlock
-    ? `Context from my files:\n${contextBlock}\n\nQuestion: ${userText}`
-    : userText;
-
-  const result = await llmChat(systemPrompt, history, userMessage);
-  let responseText = result.text;
-
-  // Parse the USED_SOURCES line
-  let usedSources = [];
-  const sourcesMatch = responseText.match(/USED_SOURCES:\s*(.+)/i);
-  if (sourcesMatch) {
-    const raw = sourcesMatch[1].trim();
-    if (raw.toUpperCase() !== "NONE") {
-      usedSources = raw
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean);
-    }
-    responseText = responseText.replace(/\n?USED_SOURCES:\s*.+/i, "").trim();
-  }
-
-  const contextFiles = contexts
-    .filter((c) =>
-      usedSources.some((s) => c.filename.includes(s) || s.includes(c.filename)),
-    )
-    .map((c) => c.path);
-
-  return { answer: responseText, contextFiles };
-}
-
-// ── Session state (single-user bot) ──
 let activeProjectId = null;
 let lastGeneratedDocument = null;
 let lastDocumentTitle = null;
 let currentChatId = TELEGRAM_CHAT_ID; // tracks the active conversation
 
-// ── Conversation management ──
 function createTelegramChat(title) {
   const id = `telegram-${Date.now()}`;
   db.prepare("INSERT OR IGNORE INTO chats (id, title) VALUES (?, ?)").run(
@@ -611,73 +531,54 @@ function getTelegramChats() {
     .all();
 }
 
-function saveMsgToCurrent(role, content, sources = null) {
-  db.prepare(
-    "INSERT INTO messages (chat_id, role, content, sources) VALUES (?, ?, ?, ?)",
-  ).run(currentChatId, role, content, sources ? JSON.stringify(sources) : null);
-}
-
-function loadCurrentHistory(maxTurns = 20) {
-  const rows = db
+// Returns the new message's row id
+function saveMessage(chatId, role, content, sources = null) {
+  return db
     .prepare(
-      `SELECT role, content FROM (
-       SELECT role, content, created_at FROM messages
-       WHERE chat_id = ?
-       ORDER BY created_at DESC
-       LIMIT ?
-     ) ORDER BY created_at ASC`,
+      "INSERT INTO messages (chat_id, role, content, sources) VALUES (?, ?, ?, ?)",
     )
-    .all(currentChatId, maxTurns * 2);
-
-  return rows.map((r) => ({
-    role: r.role === "ai" ? "model" : "user",
-    parts: [{ text: r.content }],
-  }));
+    .run(chatId, role, content, sources ? JSON.stringify(sources) : null)
+    .lastInsertRowid;
 }
 
-// Save document to project directory so it's visible in the app
-function saveDocumentToProjectDir(
-  projectName,
-  title,
-  content,
-  extension = "txt",
-) {
+// Save a file to a project's folder so it's visible in the app.
+// Returns the path, or null if it could not be saved.
+function saveToProjectFolder(projectName, filename, content) {
   try {
-    const projectDir = join(PROJECTS_DIR, projectName);
-    if (!fs.existsSync(projectDir)) {
-      fs.mkdirSync(projectDir, { recursive: true });
-    }
-    const safeName = title.replace(/[^a-zA-Z0-9 ]/g, "_");
-    const filePath = join(projectDir, `${safeName}.${extension}`);
-    fs.writeFileSync(filePath, content, "utf-8");
+    const dir = ensureProjectFolder(PROJECTS_DIR, projectName);
+    const filePath = writeFileIn(dir, filename, content);
     console.log(`[telegram] Saved document to ${filePath}`);
     return filePath;
   } catch (err) {
-    console.error(
-      "[telegram] Failed to save document to project dir:",
-      err.message,
-    );
+    console.error("[telegram] Could not save to project folder:", err.message);
     return null;
   }
 }
 
-// ── Dynamic kendall home directory ──
+function saveDocumentToProjectDir(projectName, title, content) {
+  const safeName = String(title).replace(/[^a-zA-Z0-9 ]/g, "_");
+  return saveToProjectFolder(projectName, `${safeName}.txt`, content);
+}
+
+// Save an export to the active project, if there is one.
+// Returns a note about the outcome to add after "sent".
+function saveExportToActiveProject(filename, buffer) {
+  const project = activeProjectId ? getProjectById(activeProjectId) : null;
+  if (!project) return "";
+  return saveToProjectFolder(project.name, filename, buffer)
+    ? " and saved to project directory"
+    : ", but it could not be saved to the project directory";
+}
+
 function getKendallHome() {
   const configured = getSetting("kendall_home");
   if (configured) return configured;
   return join(os.homedir(), "Desktop", "kendall");
 }
 
-// ── Projects directory ──
 const PROJECTS_DIR = join(getKendallHome(), "Projects");
+const TRASH_DIR = join(os.homedir(), ".Trash");
 
-function ensureProjectsDir() {
-  if (!fs.existsSync(PROJECTS_DIR)) {
-    fs.mkdirSync(PROJECTS_DIR, { recursive: true });
-  }
-}
-
-// ── Bot's own folder (memory, generated files, exports) ──
 const BOT_DIR = join(getKendallHome(), "Kendall");
 const BOT_FILES_DIR = join(BOT_DIR, "Files");
 const BOT_MEMORY_DIR = join(BOT_DIR, "Memory");
@@ -691,18 +592,19 @@ function ensureBotDirs() {
 }
 ensureBotDirs();
 
-// Save a file to the bot's own folder
-function saveBotFile(filename, content, subfolder = "Files") {
+// Save a file to the bot's own folder, replacing one with the same name
+function saveBotFile(filename, content) {
   ensureBotDirs();
-  const dir = subfolder === "Memory" ? BOT_MEMORY_DIR : BOT_FILES_DIR;
-  const safeName = filename.replace(/[^a-zA-Z0-9._\- ]/g, "_");
-  const filePath = join(dir, safeName);
-  if (Buffer.isBuffer(content)) {
-    fs.writeFileSync(filePath, content);
-  } else {
-    fs.writeFileSync(filePath, content, "utf-8");
-  }
-  return filePath;
+  return writeFileIn(BOT_FILES_DIR, filename, content);
+}
+
+// Save something the user sent, under a new name if that one is in use
+function saveUpload(filename, buffer) {
+  ensureBotDirs();
+  const indexed = db.prepare("SELECT 1 FROM files WHERE path = ?");
+  return writeNewFileIn(BOT_FILES_DIR, filename, buffer, (name) =>
+    Boolean(indexed.get(`telegram://${name}`)),
+  );
 }
 
 // Read bot memory
@@ -724,7 +626,6 @@ function appendBotMemory(note) {
   fs.appendFileSync(memoryFile, entry, "utf-8");
 }
 
-// ── Telegram file receiving ──
 // Download a file from Telegram, returns { buffer, filePath }
 async function downloadTelegramFile(ctx, fileId) {
   const fileLink = await ctx.telegram.getFileLink(fileId);
@@ -739,8 +640,7 @@ async function extractTextFromBuffer(buffer, filename) {
   const ext = (filename.split(".").pop() || "").toLowerCase();
 
   if (ext === "pdf") {
-    const data = await pdfParse(buffer);
-    return data.text || "";
+    return extractPdfText(buffer);
   }
 
   if (ext === "docx") {
@@ -823,44 +723,113 @@ async function indexFileIntoDb(filename, content, sourcePath) {
   return { id: result.lastInsertRowid, updated: false };
 }
 
-// ── Project DB helpers ──
 function getProjectsList() {
   return db.prepare("SELECT * FROM projects ORDER BY created_at DESC").all();
 }
 
+// Matches the way macOS compares folder names, so two projects can't share one
 function getProjectByName(name) {
-  return db
-    .prepare("SELECT * FROM projects WHERE name = ? COLLATE NOCASE")
-    .get(name);
+  if (typeof name !== "string") return undefined;
+  const key = (text) => text.trim().normalize("NFC").toLowerCase();
+  const projects = getProjectsList();
+  return (
+    projects.find((p) => p.name === name) ||
+    projects.find((p) => key(p.name) === key(name))
+  );
 }
 
 function getProjectById(id) {
   return db.prepare("SELECT * FROM projects WHERE id = ?").get(id);
 }
 
-function createProjectInDb(id, name) {
+// Creates a project and selects it. Returns an error message, or null on success.
+function createProject(name) {
+  const problem = nameProblem(name);
+  if (problem) return `That name can't be used. ${problem}`;
+  const existing = getProjectByName(name);
+  if (existing) return `Project "${existing.name}" already exists.`;
+  try {
+    ensureProjectFolder(PROJECTS_DIR, name);
+  } catch (err) {
+    return `Could not create the folder for "${name}": ${err.message}`;
+  }
+  const id = randomUUID();
   db.prepare(
     "INSERT INTO projects (id, name, description) VALUES (?, ?, '')",
   ).run(id, name);
-  // Create project directory
-  ensureProjectsDir();
-  const projectDir = join(PROJECTS_DIR, name);
-  if (!fs.existsSync(projectDir)) {
-    fs.mkdirSync(projectDir, { recursive: true });
-  }
+  selectProject(id);
+  return null;
 }
 
-function deleteProjectFromDb(id) {
-  const project = getProjectById(id);
+function selectProject(id) {
+  activeProjectId = id;
+  lastGeneratedDocument = null;
+  lastDocumentTitle = null;
+}
+
+const removeProjectRows = db.transaction((id) => {
   db.prepare("DELETE FROM project_files WHERE project_id = ?").run(id);
   db.prepare("DELETE FROM projects WHERE id = ?").run(id);
-  // Remove project directory
-  if (project) {
-    const projectDir = join(PROJECTS_DIR, project.name);
-    if (fs.existsSync(projectDir)) {
-      fs.rmSync(projectDir, { recursive: true, force: true });
-    }
+});
+
+// Nothing is deleted until the user presses the button sent here. The model can
+// only ask for that message: no tool takes or returns the button's token.
+const confirmations = createConfirmations();
+
+async function askToDeleteProject(ctx, project) {
+  const token = confirmations.create(project);
+  const { kind, reason } = locateProject(PROJECTS_DIR, project.name);
+  const effect = {
+    folder: "Its folder will be moved to the Trash.",
+    missing: "It has no folder on disk.",
+    unsafe: `Its folder will be left alone. ${reason}`,
+  }[kind];
+  return safeReply(
+    ctx,
+    `Delete the project "${project.name}"?\n\n${effect} This request expires in 10 minutes.`,
+    {
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: "Delete project", callback_data: `delproj:yes:${token}` },
+            { text: "Cancel", callback_data: `delproj:no:${token}` },
+          ],
+        ],
+      },
+    },
+  );
+}
+
+// Carries out a button press and returns the message to show
+function finishProjectDeletion(answer, token) {
+  const request = confirmations.take(token);
+  if (!request)
+    return "That request has expired or was already used. Nothing was deleted.";
+  if (answer === "no") return `Cancelled. "${request.name}" was not deleted.`;
+
+  const project = getProjectById(request.id);
+  if (!project) return `"${request.name}" no longer exists.`;
+  if (project.name !== request.name)
+    return `"${request.name}" was renamed to "${project.name}", so nothing was deleted. Ask again if you still want to delete it.`;
+
+  let outcome;
+  try {
+    outcome = deleteProject({
+      projectsDir: PROJECTS_DIR,
+      trashDir: TRASH_DIR,
+      name: project.name,
+      removeRows: () => removeProjectRows(project.id),
+    });
+  } catch (err) {
+    console.error("[telegram] Could not delete project:", err);
+    return `Could not delete "${project.name}", so it was kept. ${err.message}`;
   }
+  if (activeProjectId === project.id) selectProject(null);
+  return {
+    trashed: `Project "${project.name}" deleted. Its folder is in the Trash.`,
+    missing: `Project "${project.name}" deleted. It had no folder on disk.`,
+    unsafe: `Project "${project.name}" removed from Kendall. No files were touched. ${outcome.reason}`,
+  }[outcome.folder];
 }
 
 function getProjectFilesList(projectId) {
@@ -931,7 +900,6 @@ async function findFiles(query, topK = 5) {
   return combined.slice(0, topK);
 }
 
-// ── Agentic Document Generation (server-side, mirrors rag.ts) ──
 async function generateDocumentServer(
   prompt,
   projectName,
@@ -1111,7 +1079,6 @@ Rules:
   return result.trim();
 }
 
-// ── PDF/DOCX generation ──
 function generatePDFBuffer(title, content) {
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({ margin: 50 });
@@ -1147,7 +1114,6 @@ async function generateDOCXBuffer(title, content) {
   return Packer.toBuffer(doc);
 }
 
-// ── Function calling tool definitions ──
 const workTools = [
   {
     functionDeclarations: [
@@ -1175,7 +1141,7 @@ const workTools = [
       {
         name: "delete_project",
         description:
-          "Delete an existing project. Call when the user wants to remove or delete a project.",
+          "Ask the user to confirm deleting a project. This sends them a button; the project is only deleted if they press it. Call when the user wants to remove or delete a project.",
         parameters: {
           type: "OBJECT",
           properties: {
@@ -1371,14 +1337,8 @@ async function executeFunction(name, args, ctx) {
 
     case "create_project": {
       const pName = args.name?.trim();
-      if (!pName) return { error: "No project name provided." };
-      if (getProjectByName(pName))
-        return { error: `Project "${pName}" already exists.` };
-      const id = randomUUID();
-      createProjectInDb(id, pName);
-      activeProjectId = id;
-      lastGeneratedDocument = null;
-      lastDocumentTitle = null;
+      const error = createProject(pName);
+      if (error) return { error };
       return {
         result: `Project "${pName}" created and set as active. Directory created at ~/Desktop/kendall/Projects/${pName}/`,
       };
@@ -1387,13 +1347,11 @@ async function executeFunction(name, args, ctx) {
     case "delete_project": {
       const project = getProjectByName(args.name?.trim());
       if (!project) return { error: `No project found named "${args.name}".` };
-      deleteProjectFromDb(project.id);
-      if (activeProjectId === project.id) {
-        activeProjectId = null;
-        lastGeneratedDocument = null;
-        lastDocumentTitle = null;
-      }
-      return { result: `Project "${project.name}" and its directory deleted.` };
+      if (!(await askToDeleteProject(ctx, project)))
+        return { error: "Could not send the confirmation. Nothing was deleted." };
+      return {
+        result: `Not deleted yet. The user has been sent a button to confirm deleting "${project.name}". Only they can press it. Tell them to use it, and don't say the project was deleted.`,
+      };
     }
 
     case "select_project": {
@@ -1406,9 +1364,7 @@ async function executeFunction(name, args, ctx) {
               .join(", ") || "none"
           }`,
         };
-      activeProjectId = project.id;
-      lastGeneratedDocument = null;
-      lastDocumentTitle = null;
+      selectProject(project.id);
       const files = getProjectFilesList(project.id);
       return {
         result: `Switched to project "${project.name}". ${files.length} file(s) linked.`,
@@ -1482,7 +1438,7 @@ async function executeFunction(name, args, ctx) {
         content: f.content || "",
       }));
 
-      const statusMsg = await ctx.reply("Starting document generation...");
+      const statusMsg = await safeReply(ctx, "Starting document generation...");
       let lastPhase = "";
 
       async function onStep(phase, message) {
@@ -1498,7 +1454,7 @@ async function executeFunction(name, args, ctx) {
           try {
             await ctx.telegram.editMessageText(
               ctx.chat.id,
-              statusMsg.message_id,
+              statusMsg?.message_id,
               undefined,
               `${icons[phase] || "⏳"} ${message}`,
             );
@@ -1506,7 +1462,7 @@ async function executeFunction(name, args, ctx) {
         }
       }
 
-      await ctx.sendChatAction("typing");
+      await showTyping(ctx);
       const { title, content } = await generateDocumentServer(
         args.prompt,
         project.name,
@@ -1515,18 +1471,12 @@ async function executeFunction(name, args, ctx) {
       );
       lastGeneratedDocument = content;
       lastDocumentTitle = title;
-      saveDocumentToProjectDir(project.name, title, content, "txt");
+      const saved = saveDocumentToProjectDir(project.name, title, content);
 
       // Send the document directly
-      if (content.length <= 4000) {
-        await ctx.reply(content);
-      } else {
-        for (const chunk of splitMessage(content, 4000)) {
-          await ctx.reply(chunk);
-        }
-      }
+      await safeReply(ctx, content);
       return {
-        result: `Document "${title}" generated and saved to project directory. User can ask for PDF/DOCX export or revisions.`,
+        result: `Document "${title}" generated and sent${saved ? ", and saved to project directory" : ", but it could not be saved to the project directory"}. User can ask for PDF/DOCX export or revisions.`,
       };
     }
 
@@ -1541,8 +1491,8 @@ async function executeFunction(name, args, ctx) {
         content: f.content || "",
       }));
 
-      await ctx.reply("Revising document...");
-      await ctx.sendChatAction("typing");
+      await safeReply(ctx, "Revising document...");
+      await showTyping(ctx);
       const revised = await reviseDocumentServer(
         lastGeneratedDocument,
         args.instructions,
@@ -1550,21 +1500,20 @@ async function executeFunction(name, args, ctx) {
         formatted,
       );
       lastGeneratedDocument = revised;
-      saveDocumentToProjectDir(
-        project?.name || "Document",
-        lastDocumentTitle || "Document",
-        revised,
-        "txt",
-      );
+      const saved =
+        project &&
+        saveDocumentToProjectDir(
+          project.name,
+          lastDocumentTitle || "Document",
+          revised,
+        );
 
-      if (revised.length <= 4000) {
-        await ctx.reply(revised);
-      } else {
-        for (const chunk of splitMessage(revised, 4000)) {
-          await ctx.reply(chunk);
-        }
-      }
-      return { result: "Document revised and saved." };
+      await safeReply(ctx, revised);
+      return {
+        result: saved
+          ? "Document revised, sent and saved."
+          : "Document revised and sent, but it could not be saved to the project directory.",
+      };
     }
 
     case "export_pdf": {
@@ -1574,20 +1523,9 @@ async function executeFunction(name, args, ctx) {
       const pdfBuffer = await generatePDFBuffer(title, lastGeneratedDocument);
       const safeName = title.replace(/[^a-zA-Z0-9]/g, "_") + ".pdf";
 
-      if (activeProjectId) {
-        const project = getProjectById(activeProjectId);
-        if (project) {
-          const projectDir = join(PROJECTS_DIR, project.name);
-          if (!fs.existsSync(projectDir))
-            fs.mkdirSync(projectDir, { recursive: true });
-          fs.writeFileSync(join(projectDir, safeName), pdfBuffer);
-        }
-      }
-
+      const saveNote = saveExportToActiveProject(safeName, pdfBuffer);
       await ctx.replyWithDocument({ source: pdfBuffer, filename: safeName });
-      return {
-        result: `PDF "${safeName}" sent and saved to project directory.`,
-      };
+      return { result: `PDF "${safeName}" sent${saveNote}.` };
     }
 
     case "export_docx": {
@@ -1597,20 +1535,9 @@ async function executeFunction(name, args, ctx) {
       const docxBuffer = await generateDOCXBuffer(title, lastGeneratedDocument);
       const safeName = title.replace(/[^a-zA-Z0-9]/g, "_") + ".docx";
 
-      if (activeProjectId) {
-        const project = getProjectById(activeProjectId);
-        if (project) {
-          const projectDir = join(PROJECTS_DIR, project.name);
-          if (!fs.existsSync(projectDir))
-            fs.mkdirSync(projectDir, { recursive: true });
-          fs.writeFileSync(join(projectDir, safeName), docxBuffer);
-        }
-      }
-
+      const saveNote = saveExportToActiveProject(safeName, docxBuffer);
       await ctx.replyWithDocument({ source: docxBuffer, filename: safeName });
-      return {
-        result: `DOCX "${safeName}" sent and saved to project directory.`,
-      };
+      return { result: `DOCX "${safeName}" sent${saveNote}.` };
     }
 
     case "start_new_chat": {
@@ -1651,31 +1578,36 @@ async function executeFunction(name, args, ctx) {
       const content = args.content;
       if (!filename || !content)
         return { error: "Need both filename and content." };
-      const filePath = saveBotFile(filename, content);
+      // A PDF or Word name needs a real PDF or Word file, not text
+      const ext = extname(filename).toLowerCase();
+      const stem = basename(filename, extname(filename));
+      let data = Buffer.from(String(content), "utf-8");
+      if (ext === ".pdf") data = await generatePDFBuffer(stem, String(content));
+      if (ext === ".docx") data = await generateDOCXBuffer(stem, String(content));
+      const savedName = basename(saveBotFile(filename, data));
 
       // Also send the file in Telegram
+      let sent = true;
       try {
-        await ctx.replyWithDocument({
-          source: Buffer.from(content, "utf-8"),
-          filename: filename,
-        });
+        await ctx.replyWithDocument({ source: data, filename });
       } catch (err) {
+        sent = false;
         console.error("[telegram] Failed to send file:", err.message);
       }
 
       return {
-        result: `File "${filename}" saved to ~/Desktop/kendall/Kendall/Files/ and sent.`,
+        result: `File "${savedName}" saved to ~/Desktop/kendall/Kendall/Files/ ${sent ? "and sent" : "but it could not be sent"}.`,
       };
     }
 
     case "quick_generate": {
       const prompt = args.prompt?.trim();
       const filename = args.filename?.trim() || "document.txt";
-      const format = (args.format || "txt").toLowerCase();
+      const format = pickFormat(args.format, filename);
       if (!prompt) return { error: "No prompt provided." };
 
-      await ctx.sendChatAction("typing");
-      const statusMsg = await ctx.reply("Generating your document...");
+      await showTyping(ctx);
+      const statusMsg = await safeReply(ctx, "Generating your document...");
 
       let cleanContent;
       try {
@@ -1688,22 +1620,22 @@ async function executeFunction(name, args, ctx) {
 
         cleanContent = content.trim();
         lastGeneratedDocument = cleanContent;
-        lastDocumentTitle = filename.replace(/\.[^.]+$/, "");
+        lastDocumentTitle = basename(withExtension(filename, "txt"), ".txt");
 
         // Save to bot's files folder
-        saveBotFile(filename.replace(/\.[^.]+$/, ".txt"), cleanContent);
+        saveBotFile(withExtension(filename, "txt"), cleanContent);
       } catch (err) {
         console.error("[telegram] Quick generate error:", err);
         const message = err instanceof Error ? err.message : String(err);
         try {
           await ctx.telegram.editMessageText(
             ctx.chat.id,
-            statusMsg.message_id,
+            statusMsg?.message_id,
             undefined,
             "Failed to generate the document.",
           );
         } catch {}
-        await ctx.reply(`Sorry, I couldn't generate the document. ${message}`);
+        await safeReply(ctx, `Sorry, I couldn't generate the document. ${message}`);
         return { error: `Quick generate failed: ${message}` };
       }
 
@@ -1714,7 +1646,7 @@ async function executeFunction(name, args, ctx) {
             lastDocumentTitle,
             cleanContent,
           );
-          const pdfName = filename.replace(/\.[^.]+$/, ".pdf");
+          const pdfName = withExtension(filename, "pdf");
           saveBotFile(pdfName, pdfBuffer);
           await ctx.replyWithDocument({ source: pdfBuffer, filename: pdfName });
         } else if (format === "docx") {
@@ -1722,7 +1654,7 @@ async function executeFunction(name, args, ctx) {
             lastDocumentTitle,
             cleanContent,
           );
-          const docxName = filename.replace(/\.[^.]+$/, ".docx");
+          const docxName = withExtension(filename, "docx");
           saveBotFile(docxName, docxBuffer);
           await ctx.replyWithDocument({
             source: docxBuffer,
@@ -1732,25 +1664,19 @@ async function executeFunction(name, args, ctx) {
           // Send as text file
           await ctx.replyWithDocument({
             source: Buffer.from(cleanContent, "utf-8"),
-            filename: filename,
+            filename: withExtension(filename, "txt"),
           });
         }
       } catch (err) {
         console.error("[telegram] Send file error:", err.message);
         // Fallback: send as text message
-        if (cleanContent.length <= 4000) {
-          await ctx.reply(cleanContent);
-        } else {
-          for (const chunk of splitMessage(cleanContent, 4000)) {
-            await ctx.reply(chunk);
-          }
-        }
+        await safeReply(ctx, cleanContent);
       }
 
       try {
         await ctx.telegram.editMessageText(
           ctx.chat.id,
-          statusMsg.message_id,
+          statusMsg?.message_id,
           undefined,
           "Document generated and sent.",
         );
@@ -1767,7 +1693,32 @@ async function executeFunction(name, args, ctx) {
 }
 
 // bot setup
-const bot = new Telegraf(process.env.TELEGRAM_BOT_TOKEN);
+// Updates are handled one batch at a time, so this is also the longest a slow
+// reply can hold up the next message. It must stay shorter than the time a
+// deletion button lasts, or the button could expire while waiting its turn.
+const HANDLER_TIMEOUT_MS = 5 * 60 * 1000;
+const bot = new Telegraf(process.env.TELEGRAM_BOT_TOKEN, {
+  handlerTimeout: HANDLER_TIMEOUT_MS,
+});
+
+// Without this, Telegraf rethrows and the process ends
+bot.catch(async (err, ctx) => {
+  if (err?.name === "TimeoutError") {
+    // The handler is still running and will reply when it finishes
+    console.warn("[telegram] A reply is taking longer than 5 minutes.");
+    await safeReply(
+      ctx,
+      "This is taking a while. I'm still working on it, and you can keep messaging me.",
+    );
+    return;
+  }
+  console.error("[telegram] Unhandled error:", err);
+  await safeReply(ctx, "I ran into an issue. Please try again.");
+});
+
+process.on("unhandledRejection", (err) => {
+  console.error("[server] Unhandled rejection:", err);
+});
 
 // Block every request that is not from your Telegram user ID (silently ignored)
 bot.use((ctx, next) => {
@@ -1779,7 +1730,8 @@ bot.use((ctx, next) => {
 });
 
 bot.start((ctx) =>
-  ctx.reply(
+  safeReply(
+    ctx,
     `Hey, I'm Kendall — your autonomous AI assistant. Just tell me what you need in plain language and I'll handle everything.
 
 I can manage projects, find and link files, generate documents, export PDFs, and more — all from a single message. No commands to memorize.
@@ -1790,15 +1742,13 @@ Try something like: "Create a project called Research and draft a summary from m
 
 bot.command("reset", (ctx) => {
   db.prepare(`DELETE FROM messages WHERE chat_id = ?`).run(currentChatId);
-  activeProjectId = null;
-  lastGeneratedDocument = null;
-  lastDocumentTitle = null;
-  ctx.reply("Conversation and session cleared.");
+  selectProject(null);
+  return safeReply(ctx, "Conversation and session cleared.");
 });
 
-// ── /help ──
 bot.command("help", (ctx) => {
-  ctx.reply(
+  return safeReply(
+    ctx,
     `Kendall commands:
 
 Chat:
@@ -1822,21 +1772,20 @@ Work:
   );
 });
 
-// ── /newchat ──
 bot.command("newchat", (ctx) => {
   const chatId = createTelegramChat(
     `Telegram ${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString()}`,
   );
   currentChatId = chatId;
-  ctx.reply(
+  return safeReply(
+    ctx,
     "Started a new conversation. Your old chats are saved — use /history to browse.",
   );
 });
 
-// ── /history ──
 bot.command("history", (ctx) => {
   const chats = getTelegramChats();
-  if (chats.length === 0) return ctx.reply("No conversation history yet.");
+  if (chats.length === 0) return safeReply(ctx, "No conversation history yet.");
 
   const list = chats
     .map((c, i) => {
@@ -1844,19 +1793,18 @@ bot.command("history", (ctx) => {
       return `${i + 1}. ${c.title}${marker}`;
     })
     .join("\n");
-  ctx.reply(`Conversations:\n\n${list}\n\nUse /loadchat <number> to switch.`);
+  return safeReply(ctx, `Conversations:\n\n${list}\n\nUse /loadchat <number> to switch.`);
 });
 
-// ── /loadchat <number> ──
 bot.command("loadchat", (ctx) => {
   const arg = ctx.message.text.replace(/^\/loadchat\s*/i, "").trim();
   const num = parseInt(arg, 10);
   if (!num || num < 1)
-    return ctx.reply("Usage: /loadchat <number> (from /history list)");
+    return safeReply(ctx, "Usage: /loadchat <number> (from /history list)");
 
   const chats = getTelegramChats();
   if (num > chats.length)
-    return ctx.reply(`Only ${chats.length} conversation(s) found.`);
+    return safeReply(ctx, `Only ${chats.length} conversation(s) found.`);
 
   const chat = chats[num - 1];
   currentChatId = chat.id;
@@ -1881,14 +1829,13 @@ bot.command("loadchat", (ctx) => {
         .join("\n");
   }
 
-  ctx.reply(`Switched to: ${chat.title}${preview}`);
+  return safeReply(ctx, `Switched to: ${chat.title}${preview}`);
 });
 
-// ── /projects ──
 bot.command("projects", (ctx) => {
   const projects = getProjectsList();
   if (projects.length === 0) {
-    return ctx.reply("No projects yet. Create one with /newproject <name>");
+    return safeReply(ctx, "No projects yet. Create one with /newproject <name>");
   }
   const active = activeProjectId;
   const list = projects
@@ -1897,101 +1844,99 @@ bot.command("projects", (ctx) => {
       return `- ${p.name}${marker}`;
     })
     .join("\n");
-  ctx.reply(`Projects:\n\n${list}`);
+  return safeReply(ctx, `Projects:\n\n${list}`);
 });
 
-// ── /newproject <name> ──
 bot.command("newproject", (ctx) => {
   const name = ctx.message.text.replace(/^\/newproject\s*/i, "").trim();
-  if (!name) return ctx.reply("Usage: /newproject <name>");
-  if (getProjectByName(name))
-    return ctx.reply(`Project "${name}" already exists.`);
-
-  const id = randomUUID();
-  createProjectInDb(id, name);
-  activeProjectId = id;
-  lastGeneratedDocument = null;
-  lastDocumentTitle = null;
-  ctx.reply(
+  if (!name) return safeReply(ctx, "Usage: /newproject <name>");
+  const error = createProject(name);
+  if (error) return safeReply(ctx, error);
+  return safeReply(
+    ctx,
     `Project "${name}" created and selected.\nDirectory: ~/Desktop/kendall/Projects/${name}/`,
   );
 });
 
-// ── /deleteproject <name> ──
 bot.command("deleteproject", (ctx) => {
   const name = ctx.message.text.replace(/^\/deleteproject\s*/i, "").trim();
-  if (!name) return ctx.reply("Usage: /deleteproject <name>");
+  if (!name) return safeReply(ctx, "Usage: /deleteproject <name>");
   const project = getProjectByName(name);
-  if (!project) return ctx.reply(`No project found named "${name}".`);
-
-  deleteProjectFromDb(project.id);
-  if (activeProjectId === project.id) {
-    activeProjectId = null;
-    lastGeneratedDocument = null;
-    lastDocumentTitle = null;
-  }
-  ctx.reply(`Project "${name}" and its directory deleted.`);
+  if (!project) return safeReply(ctx, `No project found named "${name}".`);
+  return askToDeleteProject(ctx, project);
 });
 
-// ── /project <name> ──
+bot.action(/^delproj:(yes|no):([0-9a-f]+)$/, async (ctx) => {
+  const outcome = finishProjectDeletion(ctx.match[1], ctx.match[2]);
+  try {
+    await ctx.answerCbQuery();
+  } catch {} // Telegram refuses this if the press is a few minutes old
+  try {
+    await ctx.editMessageText(outcome); // also removes the buttons
+  } catch {
+    await safeReply(ctx, outcome);
+  }
+});
+
 bot.command("project", (ctx) => {
   const name = ctx.message.text.replace(/^\/project\s*/i, "").trim();
   if (!name) {
     if (!activeProjectId)
-      return ctx.reply("No active project. Use /project <name> to select one.");
+      return safeReply(ctx, "No active project. Use /project <name> to select one.");
     const p = getProjectById(activeProjectId);
     if (!p)
-      return ctx.reply(
+      return safeReply(
+        ctx,
         "Active project not found. Use /project <name> to select one.",
       );
     const files = getProjectFilesList(p.id);
-    return ctx.reply(
+    return safeReply(
+      ctx,
       `Active project: ${p.name}\nLinked files: ${files.length}\n${lastGeneratedDocument ? "Document ready (use /pdf or /docx to export)" : "No document generated yet"}`,
     );
   }
 
   const project = getProjectByName(name);
   if (!project)
-    return ctx.reply(
+    return safeReply(
+      ctx,
       `No project found named "${name}". Use /projects to list all.`,
     );
 
-  activeProjectId = project.id;
-  lastGeneratedDocument = null;
-  lastDocumentTitle = null;
+  selectProject(project.id);
   const files = getProjectFilesList(project.id);
-  ctx.reply(
+  return safeReply(
+    ctx,
     `Switched to project "${project.name}".\nLinked files: ${files.length}`,
   );
 });
 
-// ── /files ──
 bot.command("files", (ctx) => {
   if (!activeProjectId)
-    return ctx.reply("No active project. Use /project <name> first.");
+    return safeReply(ctx, "No active project. Use /project <name> first.");
   const project = getProjectById(activeProjectId);
-  if (!project) return ctx.reply("Active project not found.");
+  if (!project) return safeReply(ctx, "Active project not found.");
 
   const files = getProjectFilesList(activeProjectId);
   if (files.length === 0)
-    return ctx.reply(
+    return safeReply(
+      ctx,
       `No files linked to "${project.name}". Use /link <query> to add files.`,
     );
 
   const list = files.map((f) => `- ${f.filename}`).join("\n");
-  ctx.reply(`Files in "${project.name}":\n\n${list}`);
+  return safeReply(ctx, `Files in "${project.name}":\n\n${list}`);
 });
 
-// ── /link <query> ──
 bot.command("link", async (ctx) => {
   if (!activeProjectId)
-    return ctx.reply("No active project. Use /project <name> first.");
+    return safeReply(ctx, "No active project. Use /project <name> first.");
   const query = ctx.message.text.replace(/^\/link\s*/i, "").trim();
-  if (!query) return ctx.reply("Usage: /link <filename or description>");
+  if (!query) return safeReply(ctx, "Usage: /link <filename or description>");
 
   const matches = await findFiles(query);
   if (matches.length === 0)
-    return ctx.reply("No indexed files match that query.");
+    return safeReply(ctx, "No indexed files match that query.");
 
   let linked = 0;
   const linkedNames = [];
@@ -2007,44 +1952,44 @@ bot.command("link", async (ctx) => {
   }
 
   if (linked === 0) {
-    ctx.reply(`Found ${matches.length} file(s), but all are already linked.`);
+    return safeReply(ctx, `Found ${matches.length} file(s), but all are already linked.`);
   } else {
-    ctx.reply(
+    return safeReply(
+      ctx,
       `Linked ${linked} file(s):\n${linkedNames.map((n) => `- ${n}`).join("\n")}`,
     );
   }
 });
 
-// ── /unlink <filename> ──
 bot.command("unlink", (ctx) => {
   if (!activeProjectId)
-    return ctx.reply("No active project. Use /project <name> first.");
+    return safeReply(ctx, "No active project. Use /project <name> first.");
   const query = ctx.message.text.replace(/^\/unlink\s*/i, "").trim();
-  if (!query) return ctx.reply("Usage: /unlink <filename>");
+  if (!query) return safeReply(ctx, "Usage: /unlink <filename>");
 
   const files = getProjectFilesList(activeProjectId);
   const match = files.find((f) =>
     f.filename.toLowerCase().includes(query.toLowerCase()),
   );
   if (!match)
-    return ctx.reply(
+    return safeReply(
+      ctx,
       `No linked file matches "${query}". Use /files to see linked files.`,
     );
 
   removeProjectFileLink(activeProjectId, match.id);
-  ctx.reply(`Unlinked "${match.filename}".`);
+  return safeReply(ctx, `Unlinked "${match.filename}".`);
 });
 
-// ── /generate <prompt> ──
 bot.command("generate", async (ctx) => {
   if (!activeProjectId)
-    return ctx.reply("No active project. Use /project <name> first.");
+    return safeReply(ctx, "No active project. Use /project <name> first.");
   const prompt = ctx.message.text.replace(/^\/generate\s*/i, "").trim();
   if (!prompt)
-    return ctx.reply("Usage: /generate <describe the document you want>");
+    return safeReply(ctx, "Usage: /generate <describe the document you want>");
 
   const project = getProjectById(activeProjectId);
-  if (!project) return ctx.reply("Active project not found.");
+  if (!project) return safeReply(ctx, "Active project not found.");
 
   const fileContents = getProjectFileContentsList(activeProjectId);
   const formatted = fileContents.map((f) => ({
@@ -2053,7 +1998,7 @@ bot.command("generate", async (ctx) => {
   }));
 
   // Send initial status message that we'll edit
-  const statusMsg = await ctx.reply("Starting document generation...");
+  const statusMsg = await safeReply(ctx, "Starting document generation...");
   let lastPhase = "";
 
   async function onStep(phase, message) {
@@ -2070,7 +2015,7 @@ bot.command("generate", async (ctx) => {
       try {
         await ctx.telegram.editMessageText(
           ctx.chat.id,
-          statusMsg.message_id,
+          statusMsg?.message_id,
           undefined,
           `${icon} ${message}`,
         );
@@ -2081,7 +2026,7 @@ bot.command("generate", async (ctx) => {
   }
 
   try {
-    await ctx.sendChatAction("typing");
+    await showTyping(ctx);
     const { title, content } = await generateDocumentServer(
       prompt,
       project.name,
@@ -2092,38 +2037,32 @@ bot.command("generate", async (ctx) => {
     lastDocumentTitle = title;
 
     // Save to project directory so it's visible in the desktop app
-    saveDocumentToProjectDir(project.name, title, content, "txt");
+    const saved = saveDocumentToProjectDir(project.name, title, content);
 
     // Send the document content
-    if (content.length <= 4000) {
-      await ctx.reply(content);
-    } else {
-      for (const chunk of splitMessage(content, 4000)) {
-        await ctx.reply(chunk);
-      }
-    }
-    await ctx.reply(
-      "Document ready. Use /pdf or /docx to export, or /revise to make changes.",
+    await safeReply(ctx, content);
+    await safeReply(
+      ctx,
+      `Document ready${saved ? "" : ", but it could not be saved to the project folder"}. Use /pdf or /docx to export, or /revise to make changes.`,
     );
   } catch (err) {
     console.error("[telegram] Generate error:", err.message);
-    await ctx.reply("Failed to generate document. Please try again.");
+    await safeReply(ctx, "Failed to generate document. Please try again.");
   }
 });
 
-// ── /revise <instructions> ──
 bot.command("revise", async (ctx) => {
   if (!activeProjectId)
-    return ctx.reply("No active project. Use /project <name> first.");
+    return safeReply(ctx, "No active project. Use /project <name> first.");
   if (!lastGeneratedDocument)
-    return ctx.reply("No document to revise. Use /generate first.");
+    return safeReply(ctx, "No document to revise. Use /generate first.");
 
   const instructions = ctx.message.text.replace(/^\/revise\s*/i, "").trim();
   if (!instructions)
-    return ctx.reply("Usage: /revise <describe what to change>");
+    return safeReply(ctx, "Usage: /revise <describe what to change>");
 
   const project = getProjectById(activeProjectId);
-  if (!project) return ctx.reply("Active project not found.");
+  if (!project) return safeReply(ctx, "Active project not found.");
 
   const fileContents = getProjectFileContentsList(activeProjectId);
   const formatted = fileContents.map((f) => ({
@@ -2131,8 +2070,8 @@ bot.command("revise", async (ctx) => {
     content: f.content || "",
   }));
 
-  await ctx.reply("Revising document...");
-  await ctx.sendChatAction("typing");
+  await safeReply(ctx, "Revising document...");
+  await showTyping(ctx);
 
   try {
     const revised = await reviseDocumentServer(
@@ -2144,95 +2083,94 @@ bot.command("revise", async (ctx) => {
     lastGeneratedDocument = revised;
 
     // Save revised version to project directory
-    saveDocumentToProjectDir(
+    const saved = saveDocumentToProjectDir(
       project.name,
       lastDocumentTitle || "Document",
       revised,
-      "txt",
     );
 
-    if (revised.length <= 4000) {
-      await ctx.reply(revised);
-    } else {
-      for (const chunk of splitMessage(revised, 4000)) {
-        await ctx.reply(chunk);
-      }
-    }
-    await ctx.reply(
-      "Revision complete. Use /pdf or /docx to export, or /revise again.",
+    await safeReply(ctx, revised);
+    await safeReply(
+      ctx,
+      `Revision complete${saved ? "" : ", but it could not be saved to the project folder"}. Use /pdf or /docx to export, or /revise again.`,
     );
   } catch (err) {
     console.error("[telegram] Revise error:", err.message);
-    await ctx.reply("Failed to revise document. Please try again.");
+    await safeReply(ctx, "Failed to revise document. Please try again.");
   }
 });
 
-// ── /pdf ──
 bot.command("pdf", async (ctx) => {
   if (!lastGeneratedDocument)
-    return ctx.reply("No document to export. Use /generate first.");
+    return safeReply(ctx, "No document to export. Use /generate first.");
 
-  await ctx.reply("Generating PDF...");
+  await safeReply(ctx, "Generating PDF...");
   try {
     const title = lastDocumentTitle || "Document";
     const pdfBuffer = await generatePDFBuffer(title, lastGeneratedDocument);
     const safeName = title.replace(/[^a-zA-Z0-9]/g, "_") + ".pdf";
 
-    // Save to project directory if active project
-    if (activeProjectId) {
-      const project = getProjectById(activeProjectId);
-      if (project) {
-        const projectDir = join(PROJECTS_DIR, project.name);
-        if (!fs.existsSync(projectDir))
-          fs.mkdirSync(projectDir, { recursive: true });
-        fs.writeFileSync(join(projectDir, safeName), pdfBuffer);
-      }
-    }
-
+    const saveNote = saveExportToActiveProject(safeName, pdfBuffer);
     await ctx.replyWithDocument({
       source: pdfBuffer,
       filename: safeName,
     });
+    if (saveNote) await safeReply(ctx, `Sent${saveNote}.`);
   } catch (err) {
     console.error("[telegram] PDF error:", err.message);
-    await ctx.reply("Failed to generate PDF. Please try again.");
+    await safeReply(ctx, "Failed to generate PDF. Please try again.");
   }
 });
 
-// ── /docx ──
 bot.command("docx", async (ctx) => {
   if (!lastGeneratedDocument)
-    return ctx.reply("No document to export. Use /generate first.");
+    return safeReply(ctx, "No document to export. Use /generate first.");
 
-  await ctx.reply("Generating DOCX...");
+  await safeReply(ctx, "Generating DOCX...");
   try {
     const title = lastDocumentTitle || "Document";
     const docxBuffer = await generateDOCXBuffer(title, lastGeneratedDocument);
     const safeName = title.replace(/[^a-zA-Z0-9]/g, "_") + ".docx";
 
-    // Save to project directory if active project
-    if (activeProjectId) {
-      const project = getProjectById(activeProjectId);
-      if (project) {
-        const projectDir = join(PROJECTS_DIR, project.name);
-        if (!fs.existsSync(projectDir))
-          fs.mkdirSync(projectDir, { recursive: true });
-        fs.writeFileSync(join(projectDir, safeName), docxBuffer);
-      }
-    }
-
+    const saveNote = saveExportToActiveProject(safeName, docxBuffer);
     await ctx.replyWithDocument({
       source: docxBuffer,
       filename: safeName,
     });
+    if (saveNote) await safeReply(ctx, `Sent${saveNote}.`);
   } catch (err) {
     console.error("[telegram] DOCX error:", err.message);
-    await ctx.reply("Failed to generate DOCX. Please try again.");
+    await safeReply(ctx, "Failed to generate DOCX. Please try again.");
   }
 });
 
-// ── File/Document receiving ──
+// Answers one user message, running any tools the model asks for. The reply is
+// saved to chatId, the chat the message was sent in, even if a tool switched chats.
+async function answerWithTools(
+  ctx,
+  { chatId, messageId, systemPrompt, userMessage },
+) {
+  const options = { tools: workTools, feature: "bot" };
+  const history = loadHistory(db, chatId, messageId);
+  const text = await runToolLoop({
+    start: () => llmChat(systemPrompt, history, userMessage, options),
+    next: (previous, results) => llmContinue(previous, results, options),
+    execute: async (name, args) => {
+      console.log(`[telegram] Function call: ${name}(${JSON.stringify(args)})`);
+      await showTyping(ctx);
+      const result = await executeFunction(name, args, ctx);
+      console.log(
+        `[telegram] Function result: ${JSON.stringify(result).substring(0, 200)}`,
+      );
+      return result;
+    },
+  });
+  saveMessage(chatId, "ai", text);
+  await safeReply(ctx, text);
+}
+
 bot.on("document", async (ctx) => {
+  const chatId = currentChatId;
   const doc = ctx.message.document;
   const caption = ctx.message.caption || "";
   const filename = doc.file_name || "unknown_file";
@@ -2241,14 +2179,15 @@ bot.on("document", async (ctx) => {
   console.log(
     `[telegram] Received document: ${filename} (${doc.file_size} bytes)`,
   );
-  await ctx.sendChatAction("typing");
+  await showTyping(ctx);
 
   try {
     // Download the file
     const buffer = await downloadTelegramFile(ctx, doc.file_id);
 
     // Save to bot's files folder
-    const savedPath = saveBotFile(filename, buffer);
+    const savedPath = saveUpload(filename, buffer);
+    const savedName = basename(savedPath);
     console.log(`[telegram] Saved to: ${savedPath}`);
 
     // Try to extract text
@@ -2258,8 +2197,8 @@ bot.on("document", async (ctx) => {
       const cleanedText = text.trim();
 
       // Index into the database for RAG
-      const sourcePath = `telegram://${filename}`;
-      const result = await indexFileIntoDb(filename, cleanedText, sourcePath);
+      const sourcePath = `telegram://${savedName}`;
+      const result = await indexFileIntoDb(savedName, cleanedText, sourcePath);
 
       // If there's an active project, link the file to it
       let linkedMsg = "";
@@ -2276,67 +2215,43 @@ bot.on("document", async (ctx) => {
       const charCount = cleanedText.length;
       const preview = cleanedText.substring(0, 200).replace(/\n/g, " ");
 
-      await ctx.reply(
-        `Got it! I've indexed "${filename}" (${charCount} chars)${linkedMsg}.\n\nPreview: ${preview}${charCount > 200 ? "..." : ""}`,
+      await safeReply(
+        ctx,
+        `Got it! I've indexed "${savedName}" (${charCount} chars)${linkedMsg}.\n\nPreview: ${preview}${charCount > 200 ? "..." : ""}`,
       );
 
       // If user added a caption, treat it as a follow-up instruction about this file
       if (caption.trim()) {
-        // Inject the file content and caption into the text handler's flow
-        saveMsgToCurrent("user", `[Uploaded file: ${filename}]\n\n${caption}`);
-
-        // Process as a regular message with context
-        const systemPrompt = buildBotSystemPrompt();
-        const history = loadCurrentHistory(20);
-        const userMessage = `The user just uploaded a file called "${filename}". Here's its content (first 6000 chars):\n\n${cleanedText.substring(0, 6000)}\n\nTheir instruction: ${caption}`;
-
-        let llmResult = await llmChat(systemPrompt, history, userMessage, {
-          tools: workTools,
-          feature: "bot",
+        const messageId = saveMessage(
+          chatId,
+          "user",
+          `[Uploaded file: ${savedName}]\n\n${caption}`,
+        );
+        await answerWithTools(ctx, {
+          chatId,
+          messageId,
+          systemPrompt: buildBotSystemPrompt(),
+          userMessage: `The user just uploaded a file called "${savedName}". Here's its content (first 6000 chars):\n\n${cleanedText.substring(0, 6000)}\n\nTheir instruction: ${caption}`,
         });
-
-        let maxCalls = 12;
-        while (maxCalls > 0 && llmResult.functionCall) {
-          const { name, args } = llmResult.functionCall;
-          console.log(
-            `[telegram] Function call: ${name}(${JSON.stringify(args)})`,
-          );
-          await ctx.sendChatAction("typing");
-          const funcResult = await executeFunction(name, args || {}, ctx);
-          llmResult = await llmContinue(llmResult, name, funcResult, {
-            tools: workTools,
-            feature: "bot",
-          });
-          maxCalls--;
-        }
-
-        if (llmResult.text) {
-          saveMsgToCurrent("ai", llmResult.text);
-          if (llmResult.text.length <= 4096) {
-            await ctx.reply(llmResult.text);
-          } else {
-            for (const chunk of splitMessage(llmResult.text, 4000)) {
-              await ctx.reply(chunk);
-            }
-          }
-        }
       }
     } else {
       // Unsupported format — still saved
-      await ctx.reply(
-        `Saved "${filename}" to my files folder. I can't extract text from .${ext} files, but it's stored for you.${caption ? `\n\nYou said: "${caption}"` : ""}`,
+      await safeReply(
+        ctx,
+        `Saved "${savedName}" to my files folder. I can't extract text from .${ext} files, but it's stored for you.${caption ? `\n\nYou said: "${caption}"` : ""}`,
       );
     }
   } catch (err) {
     console.error("[telegram] Document handling error:", err);
-    await ctx.reply(
+    await safeReply(
+      ctx,
       `Sorry, I had trouble processing "${filename}". Error: ${err.message}`,
     );
   }
 });
 
-// ── Photo receiving ──
 bot.on("photo", async (ctx) => {
+  const chatId = currentChatId;
   const photos = ctx.message.photo;
   const caption = ctx.message.caption || "";
 
@@ -2345,14 +2260,14 @@ bot.on("photo", async (ctx) => {
   const filename = `photo_${Date.now()}.jpg`;
 
   console.log(`[telegram] Received photo (${photo.width}x${photo.height})`);
-  await ctx.sendChatAction("typing");
+  await showTyping(ctx);
 
   try {
     // Download the photo
     const buffer = await downloadTelegramFile(ctx, photo.file_id);
 
     // Save to bot's files folder
-    const savedPath = saveBotFile(filename, buffer);
+    const savedPath = saveUpload(filename, buffer);
     console.log(`[telegram] Photo saved to: ${savedPath}`);
 
     // For images, we can use Gemini's vision capability if available
@@ -2376,45 +2291,43 @@ bot.on("photo", async (ctx) => {
         : "The user sent this image. Describe what you see in detail and ask if they need anything done with it. Use plain text only — no markdown.";
 
       const result = await model.generateContent([prompt, imagePart]);
-      const responseText = result.response.text();
+      const responseText =
+        result.response.text().trim() ||
+        "I couldn't get a description of that photo. It is saved in my files folder.";
 
-      saveMsgToCurrent("user", `[Sent photo${caption ? `: ${caption}` : ""}]`);
-      saveMsgToCurrent("ai", responseText);
+      saveMessage(chatId, "user", `[Sent photo${caption ? `: ${caption}` : ""}]`);
+      saveMessage(chatId, "ai", responseText);
 
-      if (responseText.length <= 4096) {
-        await ctx.reply(responseText);
-      } else {
-        for (const chunk of splitMessage(responseText, 4000)) {
-          await ctx.reply(chunk);
-        }
-      }
+      await safeReply(ctx, responseText);
     } else {
       // Ollama or no API key — can't do vision, just save it
-      await ctx.reply(
+      await safeReply(
+        ctx,
         `Photo saved to my files folder as "${filename}".${caption ? `\n\nYou said: "${caption}"` : ""}\n\nNote: Image analysis requires Gemini. Switch to Gemini in Settings for image understanding.`,
       );
       if (caption) {
-        saveMsgToCurrent("user", `[Sent photo: ${caption}]`);
+        saveMessage(chatId, "user", `[Sent photo: ${caption}]`);
       }
     }
   } catch (err) {
     console.error("[telegram] Photo handling error:", err);
-    await ctx.reply(
+    await safeReply(
+      ctx,
       `Sorry, I had trouble processing that photo. Error: ${err.message}`,
     );
   }
 });
 
-// ── Regular text messages → autonomous intelligent agent ──
 bot.on("text", async (ctx) => {
+  const chatId = currentChatId; // start_new_chat may change it mid-turn
   const userText = ctx.message.text.trim();
   if (!userText) return;
 
   console.log(`[telegram] "${userText}"`);
-  await ctx.sendChatAction("typing");
+  await showTyping(ctx);
 
   try {
-    saveMsgToCurrent("user", userText);
+    const messageId = saveMessage(chatId, "user", userText);
 
     // Build context about current state
     const activeProject = activeProjectId
@@ -2466,54 +2379,14 @@ bot.on("text", async (ctx) => {
       memoryBlock,
     );
 
-    const history = loadCurrentHistory(20);
-
     const userMessage = contextBlock
       ? `Context from my files:\n${contextBlock}\n\nMessage: ${userText}`
       : userText;
 
-    let llmResult = await llmChat(systemPrompt, history, userMessage, {
-      tools: workTools,
-      feature: "bot",
-    });
-
-    // Handle function calls in a loop — allow many chained calls for autonomous behavior
-    let maxCalls = 12;
-    while (maxCalls > 0 && llmResult.functionCall) {
-      const { name, args } = llmResult.functionCall;
-      console.log(`[telegram] Function call: ${name}(${JSON.stringify(args)})`);
-      await ctx.sendChatAction("typing");
-
-      const funcResult = await executeFunction(name, args || {}, ctx);
-      console.log(
-        `[telegram] Function result: ${JSON.stringify(funcResult).substring(0, 200)}`,
-      );
-
-      llmResult = await llmContinue(llmResult, name, funcResult, {
-        tools: workTools,
-        feature: "bot",
-      });
-      maxCalls--;
-    }
-
-    // Get final text response
-    let responseText = llmResult.text || "";
-
-    // Save AI response
-    saveMsgToCurrent("ai", responseText);
-
-    if (responseText) {
-      if (responseText.length <= 4096) {
-        await ctx.reply(responseText);
-      } else {
-        for (const chunk of splitMessage(responseText, 4000)) {
-          await ctx.reply(chunk);
-        }
-      }
-    }
+    await answerWithTools(ctx, { chatId, messageId, systemPrompt, userMessage });
   } catch (err) {
     console.error("[telegram] Error:", err);
-    await ctx.reply("I ran into an issue. Please try again.");
+    await safeReply(ctx, "I ran into an issue. Please try again.");
   }
 });
 
@@ -2571,6 +2444,7 @@ AUTONOMOUS BEHAVIOR — THIS IS CRITICAL:
   "Set up a project with all my research files and draft a summary" → create project, search and link relevant files, generate document
   "What files do I have about finance? Add them to my Budget project" → search files, link them
 - NEVER tell the user to run a command. Do it yourself.
+- Deleting a project is the one exception: delete_project sends the user a button, and only they can confirm. Never say a project was deleted unless they have confirmed it
 - If the user's message implies multiple actions, do ALL of them
 - If a step fails, tell the user what happened and continue with remaining steps
 
@@ -2592,121 +2466,93 @@ RESPONSE FORMAT:
 - Don't list out every function you called — just describe the outcome naturally`;
 }
 
-function splitMessage(text, maxLen) {
-  const chunks = [];
-  const sentences = text.split(/(?<=[.!?])\s+/);
-  let current = "";
-  for (const sentence of sentences) {
-    if ((current + " " + sentence).trim().length > maxLen) {
-      if (current) chunks.push(current.trim());
-      current = sentence;
-    } else {
-      current = (current + " " + sentence).trim();
-    }
-  }
-  if (current) chunks.push(current.trim());
-  return chunks.length > 0 ? chunks : [text.substring(0, maxLen)];
-}
-
 // launch the bot
 const STATUS_PORT = parseInt(process.env.STATUS_PORT || "3721", 10);
 
-// Start health + settings API server
-const healthServer = http.createServer((req, res) => {
-  // CORS headers for all requests
-  res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
-
-  if (req.method === "OPTIONS") {
-    res.writeHead(204);
-    res.end();
-    return;
+// True from the first successful call to Telegram until polling fails or ends
+let telegramConnected = false;
+const callTelegram = bot.telegram.callApi.bind(bot.telegram);
+bot.telegram.callApi = async (method, ...args) => {
+  if (method !== "getUpdates") return callTelegram(method, ...args);
+  try {
+    const updates = await callTelegram(method, ...args);
+    telegramConnected = true;
+    return updates;
+  } catch (err) {
+    telegramConnected = false;
+    throw err;
   }
+};
 
-  if (req.method === "GET" && req.url === "/health") {
-    res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ status: "running", port: STATUS_PORT }));
-    return;
-  }
-
-  if (req.method === "GET" && req.url === "/settings") {
-    res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify(getAllSettings()));
-    return;
-  }
-
-  if (req.method === "POST" && req.url === "/settings") {
-    let body = "";
-    req.on("data", (chunk) => {
-      body += chunk;
-    });
-    req.on("end", () => {
-      try {
-        const updates = JSON.parse(body);
-        const allowedKeys = [
-          "provider",
-          "gemini_api_key",
-          "ollama_url",
-          "bot_provider",
-          "chat_provider",
-          "work_provider",
-          "autosort_provider",
-          "bot_gemini_model",
-          "bot_ollama_model",
-          "chat_gemini_model",
-          "chat_ollama_model",
-          "work_gemini_model",
-          "work_ollama_model",
-          "autosort_gemini_model",
-          "autosort_ollama_model",
-        ];
-        for (const [key, value] of Object.entries(updates)) {
-          if (allowedKeys.includes(key) && typeof value === "string") {
-            setSetting(key, value);
-          }
-        }
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify(getAllSettings()));
-      } catch (err) {
-        res.writeHead(400, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "Invalid JSON" }));
-      }
-    });
-    return;
-  }
-
-  res.writeHead(404);
-  res.end();
-});
-healthServer.listen(STATUS_PORT, "127.0.0.1", () => {
-  console.log(`   Status server: http://127.0.0.1:${STATUS_PORT}/health`);
+const healthServer = createHealthServer({
+  isTelegramConnected: () => telegramConnected,
 });
 
-bot.launch().then(() => {
-  // Register commands in Telegram's menu
-  bot.telegram.setMyCommands([
-    { command: "help", description: "Show all commands" },
-    { command: "newchat", description: "Start a new conversation" },
-    { command: "history", description: "List past conversations" },
-    { command: "loadchat", description: "Switch to an old conversation" },
-    { command: "projects", description: "List projects" },
-    { command: "newproject", description: "Create a project" },
-    { command: "project", description: "Select active project" },
-    { command: "files", description: "List linked files" },
-    { command: "link", description: "Link a file to project" },
-    { command: "generate", description: "Generate a document" },
-    { command: "revise", description: "Revise last document" },
-    { command: "pdf", description: "Export document as PDF" },
-    { command: "docx", description: "Export document as DOCX" },
-    { command: "reset", description: "Clear current conversation" },
-  ]);
+let stopping = false;
+function shutdown(reason, exitCode = 0) {
+  if (stopping) return;
+  stopping = true;
+  telegramConnected = false;
+  process.exitCode = exitCode;
+  try {
+    bot.stop(reason);
+  } catch {} // polling had not started
+  healthServer.close();
+  healthServer.closeAllConnections();
+  // Let a reply in progress finish, but not for long
+  setTimeout(() => process.exit(exitCode), 5000).unref();
+}
+process.once("SIGINT", () => shutdown("SIGINT"));
+process.once("SIGTERM", () => shutdown("SIGTERM"));
+
+function onTelegramReady() {
+  telegramConnected = true;
+  bot.telegram
+    .setMyCommands([
+      { command: "help", description: "Show all commands" },
+      { command: "newchat", description: "Start a new conversation" },
+      { command: "history", description: "List past conversations" },
+      { command: "loadchat", description: "Switch to an old conversation" },
+      { command: "projects", description: "List projects" },
+      { command: "newproject", description: "Create a project" },
+      { command: "project", description: "Select active project" },
+      { command: "files", description: "List linked files" },
+      { command: "link", description: "Link a file to project" },
+      { command: "generate", description: "Generate a document" },
+      { command: "revise", description: "Revise last document" },
+      { command: "pdf", description: "Export document as PDF" },
+      { command: "docx", description: "Export document as DOCX" },
+      { command: "reset", description: "Clear current conversation" },
+    ])
+    .catch((err) =>
+      console.error("[telegram] Could not set the command menu:", err.message),
+    );
 
   console.log("\n✅ Kendall Telegram bot running (long polling)");
   console.log(`   DB: ${DB_PATH}`);
   console.log(`   Restricted to Telegram user ID: ${ALLOWED_USER_ID}`);
   console.log(`   Chats stored in DB under chat ID: "${currentChatId}"\n`);
+}
+
+healthServer.on("error", (err) => {
+  if (err.code === "EADDRINUSE")
+    console.error(
+      `❌ Port ${STATUS_PORT} is already in use. Kendall's bot may already be running. Stop it, or set STATUS_PORT to another port.`,
+    );
+  else console.error("❌ Status server failed:", err.message);
+  process.exit(1);
 });
 
-process.once("SIGINT", () => bot.stop("SIGINT"));
-process.once("SIGTERM", () => bot.stop("SIGTERM"));
+// Telegram starts only once the port is ours, so two copies never poll at once
+healthServer.listen(STATUS_PORT, "127.0.0.1", () => {
+  console.log(`   Status server: http://127.0.0.1:${STATUS_PORT}/health`);
+  // The callback runs once Telegram accepts the token. The promise settles only
+  // when polling ends.
+  bot.launch(onTelegramReady).then(
+    () => shutdown("polling ended"),
+    (err) => {
+      if (!stopping) console.error("❌ Telegram bot stopped:", err.message);
+      shutdown("launch failed", stopping ? 0 : 1);
+    },
+  );
+});

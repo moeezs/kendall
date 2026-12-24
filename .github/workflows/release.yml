@@ -5,6 +5,9 @@ on:
     tags:
       - "v*"
 
+permissions:
+  contents: write
+
 jobs:
   build-macos:
     runs-on: macos-latest
@@ -24,8 +27,6 @@ jobs:
 
       - name: Build Tauri app
         run: npm run tauri build
-        env:
-          VITE_GEMINI_API_KEY: ""
 
       - name: Upload DMG
         uses: softprops/action-gh-release@v2

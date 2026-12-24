@@ -1,6 +1,6 @@
 # Kendall
 
-A local-first personal AI OS. Drop files into a folder and they get automatically sorted. Ask questions across all your documents. Build projects and generate polished docs from your research. Control everything from your desktop — or from Telegram, on the go.
+A local-first personal AI OS. Drop files into a folder and they get automatically sorted. Ask questions across all your documents. Build projects and generate polished docs from your research.
 
 Built with Tauri, React, TypeScript, and Rust. Runs entirely on macOS.
 
@@ -13,11 +13,10 @@ Built with Tauri, React, TypeScript, and Rust. Runs entirely on macOS.
 - [How It Works](#how-it-works)
 - [Setup](#setup)
   - [Desktop App](#desktop-app)
-  - [Telegram Bot](#telegram-bot)
 - [Auto-Sort (Dump Folder)](#auto-sort-dump-folder)
 - [Chat — Ask Your Files](#chat--ask-your-files)
 - [Work — Projects & Document Generation](#work--projects--document-generation)
-- [Telegram Bot](#telegram-bot-1)
+- [Telegram Bot](#telegram-bot)
 - [Settings — AI Providers & Models](#settings--ai-providers--models)
 - [Database (DB Tab)](#database-db-tab)
 - [Supported File Types](#supported-file-types)
@@ -48,9 +47,8 @@ Sorts files into the right folders automatically, then asks the Chat tab when an
 | **Auto-Sort**         | Drop files into `~/Desktop/kendall/Dump`. They are read, understood, and moved to the right folder automatically.               |
 | **RAG Chat**          | Ask natural language questions across all indexed documents. Sources are cited and clickable.                                   |
 | **Projects**          | Group files into projects. Generate full documents (reports, proposals, summaries) from linked files. Export as PDF or DOCX.    |
-| **Telegram Bot**      | Full autonomous AI agent. Create projects, link files, generate and export documents — all from your phone, no commands needed. |
-| **Local or Cloud AI** | Use Google Gemini (cloud) or Ollama (local, no API key) — per feature, independently configured.                                |
-| **Fully Local DB**    | Everything is stored in SQLite on your machine. No cloud sync, no data leaves unless you use Gemini.                            |
+| **Local or Cloud AI** | Bring your own Groq API key, or run a model on your Mac with Ollama.                                                                |
+| **Local Storage**     | Files, index and chats are stored on your Mac. With Groq, file names and excerpts are sent to it. With Ollama, they are not.    |
 
 ---
 
@@ -70,7 +68,6 @@ Sorts files into the right folders automatically, then asks the Chat tab when an
 2. **All indexed files** live in a local SQLite database with their content and vector embeddings, ready to be searched.
 3. **Chat** uses cosine similarity over those embeddings to find relevant documents, then passes context to the AI to synthesise an answer.
 4. **Work** lets you cherry-pick files into a project and generate a polished document from them.
-5. **Telegram Bot** connects to the same database as the desktop app — projects, files, chats, and settings stay in sync.
 
 ---
 
@@ -87,9 +84,8 @@ Download the latest `.dmg` from the [Releases page](https://github.com/moeezs/ke
 On first launch, the **onboarding wizard** will guide you through:
 
 1. **Choosing your Kendall home directory** (default: `~/Desktop/kendall`)
-2. **Setting up AI** — Google Gemini (API key) or Ollama (local, no API key)
-3. **Configuring Telegram bot** (optional — can skip and set up later)
-4. Done — Kendall creates the folder structure and starts watching your Dump folder
+2. **Setting up AI**: a [Groq](https://console.groq.com/keys) API key, or [Ollama](https://ollama.com/download) with a downloaded model
+3. Done — Kendall creates the folder structure and starts watching your Dump folder
 
 ### Build from Source
 
@@ -110,35 +106,6 @@ npm run tauri build
 
 > **Note:** The `.env` file is no longer required — all settings are configured through the onboarding wizard or the Settings tab in the app.
 
-### Telegram Bot
-
-Start the bot directly from the **Work** tab in the desktop app using the **Bot** toggle.
-
-Alternatively, run it separately:
-
-```bash
-cd server
-npm install
-
-# Copy the example env (optional if running from the app — settings sync from DB)
-cp .env.example .env
-# Fill in server/.env (see below)
-
-npm start
-```
-
-**Environment variables** (in `server/.env` or set via app Settings):
-
-| Variable                   | Description                                                        |
-| -------------------------- | ------------------------------------------------------------------ |
-| `TELEGRAM_BOT_TOKEN`       | Token from @BotFather on Telegram                                  |
-| `TELEGRAM_ALLOWED_USER_ID` | Your numeric Telegram user ID — only this user can talk to the bot |
-| `GEMINI_API_KEY`           | Your Google AI key (only needed if using Gemini)                   |
-| `KENDALL_APP_ID`           | (Optional) Tauri app ID used to locate the DB file                 |
-| `DB_PATH`                  | (Optional) Full path to `kendall.db` — overrides auto-detection    |
-
-The bot uses long polling. No webhooks, no ngrok, no port forwarding needed.
-
 ---
 
 ## Auto-Sort (Dump Folder)
@@ -151,7 +118,7 @@ Drop any file into `~/Desktop/kendall/Dump/` and Kendall handles the rest.
 2. Kendall extracts the text content (PDF, DOCX, image OCR, plain text).
 3. A local AI embedding is generated using `Xenova/all-MiniLM-L6-v2` (runs entirely in-process, no network call).
 4. The file record and embedding are saved to the local SQLite database.
-5. Gemini (or Ollama) picks the best destination from your existing folders — in batches for efficiency.
+5. Your AI picks the best destination from your existing folders — in batches for efficiency.
 6. The file is moved to the correct folder. A log entry appears on the Home tab.
 
 Files that don't clearly fit any folder go to `Misc/`. You can create new folders from the Home tab and they immediately become valid sorting targets.
@@ -167,7 +134,7 @@ The **Chat** tab is a full RAG (Retrieval-Augmented Generation) interface agains
 - Your query is turned into a vector embedding using the same local model.
 - Cosine similarity is computed against every indexed file's stored embedding.
 - The top matching files (score > 0.25) are injected as context.
-- Gemini (or Ollama) generates a grounded answer citing only the files it actually used.
+- Your AI generates a grounded answer citing only the files it actually used.
 - **Sources are shown below each response** — click any source chip to reveal the file in Finder.
 
 **Conversation memory:** The last 10 messages are included as chat history, so you can ask follow-up questions naturally. All chat history is persisted in SQLite and loads back when you reopen a conversation.
@@ -204,125 +171,30 @@ Once a document is generated, ask for changes:
 
 ### Export
 
-- **PDF** — exported and saved to the project folder (or sent as a file via Telegram).
+- **PDF** — exported and saved to the project folder.
 - **DOCX** — proper Word document with headings and formatting.
 
 ---
 
 ## Telegram Bot
 
-The bot gives you full Kendall functionality from your phone. It connects directly to the same SQLite database as the desktop app — no separate storage.
-
-### Getting Started
-
-1. Open the Kendall desktop app → **Work** tab → toggle **Bot** on.
-2. Find your bot on Telegram (the one you configured with `TELEGRAM_BOT_TOKEN`).
-3. Send `/start`.
-
-### How It Works
-
-Kendall is an **autonomous agent**. You don't need to memorize commands — just say what you want in plain language and it will plan and execute the full workflow, chaining multiple actions automatically.
-
-> _"Create a project called Q4 Report, find and link all my financial documents, then draft an executive summary"_
-
-Kendall will create the project, search for relevant files, link them, and generate the document — all from one message.
-
-### Commands
-
-| Command  | What it does                             |
-| -------- | ---------------------------------------- |
-| `/start` | Begin a conversation                     |
-| `/reset` | Clear conversation history for your chat |
-
-Everything else is natural language.
-
-### Natural Language Examples
-
-**Project management**
-
-```
-"Create a new project called Marketing Pitch"
-"What projects do I have?"
-"Switch to the Client Proposal project"
-"Delete the old test project"
-```
-
-**File linking**
-
-```
-"Link the annual report to this project"
-"What files are in the project?"
-"Add anything related to Q3 finance"
-"Remove the draft document"
-```
-
-**Document generation & revision**
-
-```
-"Write a proposal based on our research files"
-"Create a comprehensive report about Q3 performance"
-"Make the introduction shorter"
-"Add a budget section"
-"Change the tone to be more formal"
-```
-
-**Export**
-
-```
-"Send me the PDF"
-"Export this as a Word document"
-```
-
-**Asking questions**
-
-```
-"What does the annual report say about revenue?"
-"Summarize my research notes"
-"What files do I have about marketing?"
-```
-
-**Multi-step workflows**
-
-```
-"Set up a new project with my research files and write me a comprehensive analysis"
-"Switch to the Marketing project, add the brand guidelines, and revise the proposal to be more formal"
-"I need a PDF of that report, and also start a fresh conversation after"
-```
-
-### Security
-
-Only the Telegram user ID set in `TELEGRAM_ALLOWED_USER_ID` can interact with the bot. All other users receive no response.
+Coming in a later release, with a guided setup.
 
 ---
 
 ## Settings — AI Providers & Models
 
-Each Kendall feature has its own **independent** AI provider and model configuration. You can run Chat on Gemini Pro while Auto-Sort uses a lightweight local Ollama model, for example.
+Choose Groq or a local model in Settings. Each job can use its own model:
 
-### Features
+| Job         | What it's for                              |
+| ----------- | ------------------------------------------ |
+| **Filing**  | Choosing a folder for files dropped in Dump |
+| **Answers** | Questions in the Chat tab                  |
+| **Drafts**  | Writing and changing documents             |
 
-| Feature          | What it controls                               |
-| ---------------- | ---------------------------------------------- |
-| **Autosorting**  | Model used to categorise files dropped in Dump |
-| **Chat**         | Model used to answer questions in the Chat tab |
-| **Work**         | Model used to generate and revise documents    |
-| **Telegram Bot** | Model used by the bot agent                    |
+If the AI can't be reached or its limit is used up, new files wait in Dump and Kendall tries again by itself.
 
-### Providers
-
-**Google Gemini** (cloud)
-
-- Requires a Gemini API key.
-- Available models: `gemini-2.5-pro`, `gemini-2.5-flash`, `gemini-2.5-flash-lite`, `gemini-2.0-flash`, `gemini-1.5-pro`, `gemini-1.5-flash`, and more.
-
-**Ollama** (local, no API key)
-
-- Runs models on your own machine. No data leaves your system.
-- Supports any model installed in Ollama: `llama3.3`, `mistral`, `gemma3`, `qwen2.5`, `deepseek-r1`, and others.
-- Configure the Ollama URL (default: `http://localhost:11434`).
-- Available models are fetched live from your running Ollama instance.
-
-Settings changes take effect immediately and sync to the Telegram bot in real-time without a restart.
+Adding another provider takes one file. See `src/services/llm/types.ts`.
 
 ---
 
@@ -351,11 +223,16 @@ The **DB** tab shows every file Kendall has indexed — path, filename, and when
 | Frontend        | React 19, TypeScript, Vite, Tailwind CSS v4                                 |
 | Local database  | SQLite via `@tauri-apps/plugin-sql`                                         |
 | Embeddings      | `Xenova/all-MiniLM-L6-v2` via `@huggingface/transformers` (runs in-process) |
-| AI (cloud)      | Google Gemini (`@google/generative-ai`)                                     |
+| AI (cloud)      | Groq (HTTP API)                                                             |
 | AI (local)      | Ollama (HTTP API)                                                           |
 | PDF parsing     | `pdfjs-dist`                                                                |
 | DOCX parsing    | `mammoth`                                                                   |
 | OCR             | `tesseract.js`                                                              |
 | Document export | `jsPDF`, `docx`                                                             |
-| Telegram bot    | `telegraf`, Node.js, long polling                                           |
 | File watching   | `@tauri-apps/plugin-fs` `watch()`                                           |
+
+---
+
+## License
+
+[MIT](LICENSE)
