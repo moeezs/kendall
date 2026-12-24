@@ -1,8 +1,8 @@
 import { readFile, readTextFile } from "@tauri-apps/plugin-fs";
 import mammoth from "mammoth";
-import * as pdfjsLib from "pdfjs-dist";
+import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
 import type { TextItem } from "pdfjs-dist/types/src/display/api";
-import pdfWorkerSrc from "pdfjs-dist/build/pdf.worker.min.mjs?raw";
+import pdfWorkerSrc from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?raw";
 import Tesseract from "tesseract.js";
 
 const workerBlob = new Blob([pdfWorkerSrc], { type: "application/javascript" });
