@@ -1,4 +1,3 @@
-import { useEffect, useState } from "react"
 import { motion } from "framer-motion"
 import { LucideIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
@@ -16,18 +15,6 @@ interface NavBarProps {
 }
 
 export function NavBar({ items, activeTab, setActiveTab }: NavBarProps) {
-    const [, setIsMobile] = useState(false)
-
-    useEffect(() => {
-        const handleResize = () => {
-            setIsMobile(window.innerWidth < 768)
-        }
-
-        handleResize()
-        window.addEventListener("resize", handleResize)
-        return () => window.removeEventListener("resize", handleResize)
-    }, [])
-
     return (
         <nav className="fixed top-0 w-full z-50 flex items-center justify-between px-6 h-16 bg-[#18181b] ">
             <div className="flex items-center gap-8">

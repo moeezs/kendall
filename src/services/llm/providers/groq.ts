@@ -1,8 +1,8 @@
 import { requestJson } from "../http";
 import { LLMError, type Provider, type ProviderConfig } from "../types";
 
-const URL = "https://api.groq.com/openai/v1";
-const NOT_CHAT = /whisper|tts|orpheus|guard|safeguard|compound/i;
+const BASE_URL = "https://api.groq.com/openai/v1";
+const NOT_CHAT_MODELS = /whisper|tts|orpheus|guard|safeguard|compound/i;
 
 function connection(config: ProviderConfig) {
   const key = config.api_key?.trim();
@@ -44,12 +44,12 @@ export const groq: Provider = {
   async listModels(config) {
     const { data } = await requestJson<{ data?: { id: string; active?: boolean }[] }>({
       ...connection(config),
-      url: `${URL}/models`,
+      url: `${BASE_URL}/models`,
       timeoutMs: 15_000,
     });
     return (data ?? [])
-      .filter((m) => m.active !== false && !NOT_CHAT.test(m.id))
-      .map((m) => m.id)
+      .filter((model) => model.active !== false && !NOT_CHAT_MODELS.test(model.id))
+      .map((model) => model.id)
       .sort();
   },
 
@@ -58,7 +58,7 @@ export const groq: Provider = {
       choices?: { message?: { content?: string | null }; finish_reason?: string }[];
     }>({
       ...connection(config),
-      url: `${URL}/chat/completions`,
+      url: `${BASE_URL}/chat/completions`,
       timeoutMs: 90_000,
       body: {
         model,

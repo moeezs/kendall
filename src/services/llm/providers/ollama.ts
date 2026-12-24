@@ -45,7 +45,7 @@ export const ollama: Provider = {
       url: `${base}/api/tags`,
       timeoutMs: 5_000,
     });
-    return (models ?? []).map((m) => m.name.replace(/:latest$/, "")).sort();
+    return (models ?? []).map((model) => model.name.replace(/:latest$/, "")).sort();
   },
 
   async chat({ messages, json, maxTokens }, model, config) {
@@ -53,7 +53,6 @@ export const ollama: Provider = {
     const data = await requestJson<{ message?: { content?: string }; done_reason?: string }>({
       ...rest,
       url: `${base}/api/chat`,
-      // A local model can be slow, and has to load first.
       timeoutMs: 300_000,
       body: {
         model,

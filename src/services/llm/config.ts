@@ -5,7 +5,6 @@ import type { Job, Provider, ProviderConfig } from "./types";
 const fieldKey = (provider: Provider, field: string) => `llm.${provider.id}.${field}`;
 const modelKey = (provider: Provider, job: Job) => `llm.${provider.id}.model.${job}`;
 
-/** The chosen provider, or undefined if AI hasn't been set up. */
 export async function getProvider(): Promise<Provider | undefined> {
   return findProvider(await getSetting("llm.provider"));
 }
@@ -24,27 +23,27 @@ export async function getModel(provider: Provider, job: Job): Promise<string> {
 
 const listeners = new Set<() => void>();
 
-/** Calls back whenever the AI settings change. Returns a function that stops it. */
+/** Returns a function that removes the listener. */
 export function onAIChanged(listener: () => void): () => void {
   listeners.add(listener);
   return () => void listeners.delete(listener);
 }
 
-const changed = () => listeners.forEach((listener) => listener());
+const notifyListeners = () => listeners.forEach((listener) => listener());
 
 export async function saveProvider(provider: Provider): Promise<void> {
   await setSetting("llm.provider", provider.id);
-  changed();
+  notifyListeners();
 }
 
 export async function saveConfig(provider: Provider, config: ProviderConfig): Promise<void> {
   for (const field of provider.fields) {
     await setSetting(fieldKey(provider, field.key), (config[field.key] ?? "").trim());
   }
-  changed();
+  notifyListeners();
 }
 
 export async function saveModel(provider: Provider, job: Job, model: string): Promise<void> {
   await setSetting(modelKey(provider, job), model);
-  changed();
+  notifyListeners();
 }

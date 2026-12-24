@@ -15,7 +15,10 @@ const reply = (body: unknown, status = 200, headers: Record<string, string> = {}
 const sent = (call = 0) => JSON.parse(fetchMock.mock.calls[call][1].body);
 
 /** A successful chat answer and model list, in each provider's own format. */
-const FORMATS: Record<string, { config: Record<string, string>; answer: (t: string, cut?: boolean) => unknown; models: unknown }> = {
+const FORMATS: Record<
+  string,
+  { config: Record<string, string>; answer: (t: string, cut?: boolean) => unknown; models: unknown }
+> = {
   groq: {
     config: { api_key: "test-key" },
     answer: (t, cut) => ({ choices: [{ message: { content: t }, finish_reason: cut ? "length" : "stop" }] }),

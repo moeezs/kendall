@@ -1,7 +1,6 @@
 export interface HistoryMessage {
   role: string;
   content: string;
-  /** Set on error bubbles, which are shown to the user but are not part of the conversation. */
   isError?: boolean;
 }
 

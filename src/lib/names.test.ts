@@ -2,10 +2,20 @@ import { describe, expect, it } from "vitest";
 import { nameProblem, pickFolder } from "./names";
 
 describe("nameProblem", () => {
-  it.each(["", "  ", ".", "..", "../Work", "../../../Documents", "a/b", "a\\b", ".hidden", "a:b", "a\u0000b", "x".repeat(101)])(
-    "rejects %j",
-    (n) => expect(nameProblem(n)).toBeTruthy(),
-  );
+  it.each([
+    "",
+    "  ",
+    ".",
+    "..",
+    "../Work",
+    "../../../Documents",
+    "a/b",
+    "a\\b",
+    ".hidden",
+    "a:b",
+    "a\u0000b",
+    "x".repeat(101),
+  ])("rejects %j", (n) => expect(nameProblem(n)).toBeTruthy());
   it.each(["Report", "Q4 plan", "Café notes", "報告", "v1.2 draft"])("accepts %j", (n) =>
     expect(nameProblem(n)).toBeNull(),
   );

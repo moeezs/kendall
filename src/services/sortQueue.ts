@@ -1,7 +1,7 @@
 import { pickFolder, RESERVED_FOLDERS } from "../lib/names";
 import { describeError, describeFileError, isMissingFileError } from "../lib/errors";
+import { LLMError } from "./llm/types";
 
-/** Types that services/parser.ts can extract text from. */
 const SUPPORTED_EXTENSIONS = ["txt", "md", "docx", "pdf", "png", "jpg", "jpeg"];
 const PARTIAL_EXTENSIONS = ["crdownload", "download", "part", "tmp"];
 
@@ -18,43 +18,33 @@ export interface SortEvent {
 }
 
 export interface SortDeps {
-  /** Full paths of everything directly inside Dump. */
   listDump(): Promise<string[]>;
-  /** Names of the folders in the Kendall home, read from disk. */
   listFolders(): Promise<string[]>;
   stat(path: string): Promise<FileState>;
   readText(path: string): Promise<string>;
-  /** Folder suggestions in the same order as `files`. Must throw if the AI can't be used. */
+  /** Answers in the same order as `files`. Throws if the AI can't be used. */
   classify(files: { fileName: string; text: string }[], folders: string[]): Promise<unknown[]>;
-  /** Moves without overwriting and returns the final path. */
+  /** Returns the new path. */
   move(path: string, folder: string): Promise<string>;
-  /** Embeds and stores a file that has already been moved. */
   index(path: string, fileName: string, text: string): Promise<void>;
   log(event: SortEvent): void;
   onMoved?(folder: string): void;
 }
 
 export interface SortOptions {
-  /** Time between checks that a file has stopped changing. */
   pollMs?: number;
-  /** How many checks in a row must match before a file is read. */
+  /** How many checks in a row must see no change before a file is read. */
   stableChecks?: number;
-  /** Quiet time before a batch is sent to the AI. */
   batchDelayMs?: number;
   maxBatch?: number;
   maxReads?: number;
-  /** How long to wait before trying again after an AI problem. */
   retryMs?: number;
 }
 
 export interface SortQueue {
-  /** Reports that something at this path in Dump appeared, changed or went away. */
   add(path: string): void;
-  /** Queues everything already in Dump. */
   scan(): Promise<void>;
-  /** Tries files again that were left because the AI couldn't be used. */
   retry(): void;
-  /** Cancels all waiting work. A file that is already being moved is still recorded. */
   stop(): void;
 }
 
@@ -70,13 +60,18 @@ const baseName = (path: string) => path.split(/[/\\]/).filter(Boolean).pop() ?? 
 const extension = (name: string) => (name.includes(".") ? name.split(".").pop()!.toLowerCase() : "");
 const signatureOf = (s: FileState) => (s.isDirectory ? "folder" : `${s.size}:${s.mtime}`);
 
+function isSortable(folder: string): boolean {
+  const isReserved = RESERVED_FOLDERS.some((reserved) => reserved.toLowerCase() === folder.toLowerCase());
+  return !isReserved && !folder.startsWith(".");
+}
+
 function isIgnored(name: string): boolean {
   return !name || name.startsWith(".") || PARTIAL_EXTENSIONS.includes(extension(name));
 }
 
 /**
- * Maps a path from a watch event to the matching path in Dump, or null if it isn't directly
- * inside Dump. Events can carry the resolved form of a symlinked path, so only names are compared.
+ * Returns null if the path isn't directly inside Dump. Only names are compared, because the watcher
+ * can report a different path for the same folder when there are symlinks.
  */
 export function toDumpPath(dumpPath: string, eventPath: string): string | null {
   const parts = eventPath.split(/[/\\]/).filter(Boolean);
@@ -86,19 +81,25 @@ export function toDumpPath(dumpPath: string, eventPath: string): string | null {
 }
 
 export function createSortQueue(deps: SortDeps, options: SortOptions = {}): SortQueue {
-  const { pollMs = 1000, stableChecks = 2, batchDelayMs = 3000, maxBatch = 20, maxReads = 3, retryMs = 120_000 } = options;
+  const {
+    pollMs = 1000,
+    stableChecks = 2,
+    batchDelayMs = 3000,
+    maxBatch = 20,
+    maxReads = 3,
+    retryMs = 120_000,
+  } = options;
 
   let stopped = false;
   const timers = new Set<ReturnType<typeof setTimeout>>();
   let batchTimer: ReturnType<typeof setTimeout> | undefined;
 
-  /** Files being handled now. The value is true if another event arrived meanwhile. */
-  const active = new Map<string, boolean>();
-  /** State of files deliberately left in Dump, so repeat events don't process them again. */
-  const settled = new Map<string, string>();
-
-  /** Files left because of the AI, with the reason that was logged. */
-  const blocked = new Map<string, { path: string; reason: string }>();
+  /** Files being handled now, and whether each one changed again meanwhile. */
+  const inProgress = new Map<string, boolean>();
+  /** Files left in Dump, by size and date, so they are only looked at again if they change. */
+  const leftInDump = new Map<string, string>();
+  /** Files waiting for the AI to work again. */
+  const waitingForAI = new Map<string, { path: string; reason: string }>();
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
 
   let ready: Item[] = [];
@@ -123,14 +124,12 @@ export function createSortQueue(deps: SortDeps, options: SortOptions = {}): Sort
     try {
       return stopped ? "" : await deps.readText(path);
     } finally {
-      // Hand the slot straight to the next reader, or free it.
       const next = readers.shift();
       if (next) next();
       else reading--;
     }
   }
 
-  /** Like deps.stat, but null when the file is gone. */
   async function statOrNull(path: string): Promise<FileState | null> {
     try {
       return await deps.stat(path);
@@ -143,53 +142,58 @@ export function createSortQueue(deps: SortDeps, options: SortOptions = {}): Sort
   function add(path: string) {
     const name = baseName(path);
     if (stopped || isIgnored(name)) return;
-    // macOS treats Unicode variants of a name as the same file.
     const key = path.normalize("NFC");
-    if (active.has(key)) {
-      active.set(key, true);
+    if (inProgress.has(key)) {
+      inProgress.set(key, true);
       return;
     }
-    active.set(key, false);
+    inProgress.set(key, false);
     const item: Item = { path, key, name, signature: "", text: "" };
     inspect(item).catch((err) => leave(item, describeFileError(err)));
   }
 
   function release(item: Item) {
-    const changed = active.get(item.key);
-    active.delete(item.key);
+    const changed = inProgress.get(item.key);
+    inProgress.delete(item.key);
     if (changed) add(item.path);
   }
 
   function leave(item: Item, reason: string) {
     if (stopped) return;
     const signature = item.signature || `unreadable: ${reason}`;
-    if (settled.get(item.key) !== signature) {
-      settled.set(item.key, signature);
+    if (leftInDump.get(item.key) !== signature) {
+      leftInDump.set(item.key, signature);
       deps.log({ kind: "left", message: `${item.name} stays in Dump: ${reason}`, folder: "Dump" });
     }
     release(item);
   }
 
-  /** Leaves a file because of the AI. It is tried again later, and logged only when the reason is new. */
-  function block(item: Item, reason: string) {
+  function leaveUntilAIWorks(item: Item, reason: string) {
     if (stopped) return;
-    if (blocked.get(item.key)?.reason === reason) settled.set(item.key, item.signature);
-    blocked.set(item.key, { path: item.path, reason });
+    const alreadyLogged = waitingForAI.get(item.key)?.reason === reason;
+    if (alreadyLogged) leftInDump.set(item.key, item.signature);
+    waitingForAI.set(item.key, { path: item.path, reason });
     leave(item, reason);
   }
 
   function retry() {
     clearTimeout(retryTimer);
     if (stopped) return;
-    for (const [key, { path }] of blocked) {
-      settled.delete(key);
+    for (const [key, { path }] of waitingForAI) {
+      leftInDump.delete(key);
       add(path);
     }
   }
 
+  function retryLater(err: unknown) {
+    clearTimeout(retryTimer);
+    const requestedWait = err instanceof LLMError ? (err.retryAfterMs ?? 0) : 0;
+    retryTimer = setTimeout(retry, Math.max(retryMs, requestedWait));
+  }
+
   function gone(item: Item, announced: boolean) {
-    blocked.delete(item.key);
-    settled.delete(item.key);
+    waitingForAI.delete(item.key);
+    leftInDump.delete(item.key);
     if (announced) {
       deps.log({ kind: "left", message: `${item.name} is no longer in Dump`, folder: "Dump" });
     }
@@ -201,16 +205,16 @@ export function createSortQueue(deps: SortDeps, options: SortOptions = {}): Sort
     if (stopped) return;
     if (!state) return gone(item, false);
     item.signature = signatureOf(state);
-    if (settled.get(item.key) === item.signature) return release(item);
+    if (leftInDump.get(item.key) === item.signature) return release(item);
     if (state.isDirectory) return leave(item, "folders aren't sorted.");
 
     const ext = extension(item.name);
     const supported = SUPPORTED_EXTENSIONS.includes(ext);
-    if (supported && !blocked.has(item.key)) {
+    if (supported && !waitingForAI.has(item.key)) {
       deps.log({ kind: "detected", message: `Detected new file: ${item.name}`, folder: "Dump" });
     }
 
-    for (let same = 0; same < stableChecks; ) {
+    for (let same = 0; same < stableChecks;) {
       await sleep(pollMs);
       state = await statOrNull(item.path);
       if (stopped) return;
@@ -252,16 +256,13 @@ export function createSortQueue(deps: SortDeps, options: SortOptions = {}): Sort
 
   async function runBatch(items: Item[]) {
     if (stopped) return;
-    const leaveAll = (reason: string) => items.forEach((item) => leave(item, reason));
-
     let folders: string[];
     try {
-      const reserved = RESERVED_FOLDERS.map((f) => f.toLowerCase());
-      folders = (await deps.listFolders()).filter(
-        (f) => !f.startsWith(".") && !reserved.includes(f.toLowerCase()),
-      );
+      folders = (await deps.listFolders()).filter(isSortable);
     } catch (err) {
-      return leaveAll(`your folders couldn't be read. ${describeFileError(err)}`);
+      const reason = `your folders couldn't be read. ${describeFileError(err)}`;
+      items.forEach((item) => leave(item, reason));
+      return;
     }
     if (stopped) return;
 
@@ -273,10 +274,8 @@ export function createSortQueue(deps: SortDeps, options: SortOptions = {}): Sort
       );
     } catch (err) {
       const reason = `the AI couldn't sort it. ${describeError(err)}`;
-      items.forEach((item) => block(item, reason));
-      clearTimeout(retryTimer);
-      const wait = (err as { retryAfterMs?: number } | null)?.retryAfterMs ?? 0;
-      retryTimer = setTimeout(retry, Math.max(retryMs, wait));
+      items.forEach((item) => leaveUntilAIWorks(item, reason));
+      retryLater(err);
       return;
     }
 
@@ -298,15 +297,15 @@ export function createSortQueue(deps: SortDeps, options: SortOptions = {}): Sort
     const state = await statOrNull(item.path);
     if (stopped) return;
     if (!state) return gone(item, true);
-    if (signatureOf(state) !== item.signature) {
-      // Changed since it was read, so start again with the new contents.
-      active.set(item.key, true);
+    const changedSinceRead = signatureOf(state) !== item.signature;
+    if (changedSinceRead) {
+      inProgress.set(item.key, true);
       return release(item);
     }
 
     const finalPath = await deps.move(item.path, folder);
-    settled.delete(item.key);
-    blocked.delete(item.key);
+    leftInDump.delete(item.key);
+    waitingForAI.delete(item.key);
     release(item);
 
     const finalName = baseName(finalPath);
@@ -339,7 +338,11 @@ export function createSortQueue(deps: SortDeps, options: SortOptions = {}): Sort
         paths.forEach(add);
       } catch (err) {
         if (stopped) return;
-        deps.log({ kind: "failed", message: `Couldn't check Dump for files. ${describeFileError(err)}`, folder: "Dump" });
+        deps.log({
+          kind: "failed",
+          message: `Couldn't check Dump for files. ${describeFileError(err)}`,
+          folder: "Dump",
+        });
       }
     },
     stop() {

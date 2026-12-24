@@ -4,7 +4,6 @@ let instance: FeatureExtractionPipeline | null = null;
 
 export const getEmbeddingModel = async () => {
   if (!instance) {
-    console.log("🤖 Loading local AI model...");
     instance = await pipeline("feature-extraction", "Xenova/all-MiniLM-L6-v2");
   }
   return instance;

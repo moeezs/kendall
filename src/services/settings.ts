@@ -9,7 +9,6 @@ const DEFAULT_SETTINGS: Record<string, string> = {
   kendall_home: "",
 };
 
-// Ensure the settings table exists and has defaults
 export async function initSettings(): Promise<void> {
   const db = await getDb();
   await db.execute(`
@@ -23,7 +22,7 @@ export async function initSettings(): Promise<void> {
   }
 }
 
-/** Carries over the choice of people who used Ollama before providers were modular. */
+/** Keeps the choice of people who set up Ollama in an older version. */
 async function adoptOllamaSettings(): Promise<void> {
   const carry = async (from: string, to: string) => {
     const value = await getSetting(from);
@@ -38,17 +37,11 @@ async function adoptOllamaSettings(): Promise<void> {
 
 export async function getSetting(key: string): Promise<string> {
   const db = await getDb();
-  const rows = await db.select<{ value: string }[]>(
-    "SELECT value FROM settings WHERE key = $1",
-    [key],
-  );
+  const rows = await db.select<{ value: string }[]>("SELECT value FROM settings WHERE key = $1", [key]);
   return rows.length > 0 ? rows[0].value : DEFAULT_SETTINGS[key] || "";
 }
 
 export async function setSetting(key: string, value: string): Promise<void> {
   const db = await getDb();
-  await db.execute(
-    "INSERT OR REPLACE INTO settings (key, value) VALUES ($1, $2)",
-    [key, value],
-  );
+  await db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ($1, $2)", [key, value]);
 }

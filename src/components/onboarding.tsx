@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { setSetting } from "../services/settings";
 import { ensureKendallDirs, getKendallHome } from "../lib/paths";
@@ -16,11 +16,10 @@ export function OnboardingWizard({ onComplete }: OnboardingProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  async function handleStep1(kendallHome: string) {
+  async function saveHome(kendallHome: string) {
     setLoading(true);
     setError(null);
     try {
-      // Only save the folder once it has been accepted, so a refused one is never kept.
       await registerKendallHome(kendallHome);
       await setSetting("kendall_home", kendallHome);
       await ensureKendallDirs();
@@ -48,26 +47,19 @@ export function OnboardingWizard({ onComplete }: OnboardingProps) {
   return (
     <div className="h-screen w-screen bg-[#18181b] flex items-center justify-center">
       <div className="max-w-lg w-full mx-4">
-        {/* Step indicator */}
         <div className="flex items-center justify-center gap-2 mb-8">
           {[1, 2, 3].map((s) => (
             <div
               key={s}
               className={`w-2 h-2 rounded-full transition-colors ${
-                s === step
-                  ? "bg-[#adc6ff]"
-                  : s < step
-                    ? "bg-green-400"
-                    : "bg-[#474848]/30"
+                s === step ? "bg-[#adc6ff]" : s < step ? "bg-green-400" : "bg-[#474848]/30"
               }`}
             />
           ))}
         </div>
 
-        {/* Step 1: Welcome + Kendall Home */}
-        {step === 1 && <Step1Welcome onNext={handleStep1} loading={loading} error={error} />}
+        {step === 1 && <Step1Welcome onNext={saveHome} loading={loading} error={error} />}
 
-        {/* Step 2: AI */}
         {step === 2 && (
           <div className="bg-[#202022] border border-[#474848]/20 rounded-xl p-8">
             <h2 className="text-lg font-bold text-[#e7e5e5] mb-2">Choose how Kendall thinks</h2>
@@ -89,14 +81,13 @@ export function OnboardingWizard({ onComplete }: OnboardingProps) {
           </div>
         )}
 
-        {/* Step 3: Done */}
-        {step === 3 && <StepDone home={home} aiLabel={aiLabel} onFinish={handleFinish} loading={loading} error={error} />}
+        {step === 3 && (
+          <StepDone home={home} aiLabel={aiLabel} onFinish={handleFinish} loading={loading} error={error} />
+        )}
       </div>
     </div>
   );
 }
-
-// ── Step 1: Welcome + Kendall Home Directory ──
 
 function Step1Welcome({
   onNext,
@@ -109,11 +100,9 @@ function Step1Welcome({
 }) {
   const [kendallHome, setKendallHome] = useState("");
 
-  async function initDefault() {
-    setKendallHome(await getKendallHome());
-  }
-  // Initialize default on mount
-  if (!kendallHome) initDefault();
+  useEffect(() => {
+    getKendallHome().then(setKendallHome);
+  }, []);
 
   async function pickFolder() {
     const folder = await open({
@@ -136,9 +125,7 @@ function Step1Welcome({
         </div>
         <div>
           <h1 className="text-2xl font-bold text-[#e7e5e5]">Welcome to Kendall</h1>
-          <p className="text-sm text-[#acabab] mt-1">
-            Your personal AI OS that lives on your machine.
-          </p>
+          <p className="text-sm text-[#acabab] mt-1">Your personal AI OS that lives on your machine.</p>
         </div>
       </div>
 
@@ -160,14 +147,10 @@ function Step1Welcome({
             Browse
           </button>
         </div>
-        <p className="text-xs text-[#acabab]/60 mt-2">
-          This is where all your files, folders, and projects will live.
-        </p>
+        <p className="text-xs text-[#acabab]/60 mt-2">This is where all your files, folders, and projects will live.</p>
       </div>
 
-      {error && (
-        <p className="text-xs text-red-400 bg-red-500/10 px-3 py-2 rounded-lg mb-4">{error}</p>
-      )}
+      {error && <p className="text-xs text-red-400 bg-red-500/10 px-3 py-2 rounded-lg mb-4">{error}</p>}
 
       <button
         onClick={() => onNext(kendallHome)}
@@ -179,8 +162,6 @@ function Step1Welcome({
     </div>
   );
 }
-
-// ── Step 3: Done ──
 
 function StepDone({
   home,
@@ -219,14 +200,15 @@ function StepDone({
         <div className="flex items-center gap-2 bg-[#18181b] rounded-lg px-4 py-2.5">
           <span className="material-symbols-outlined text-green-400 text-sm">check_circle</span>
           <span className="text-sm text-[#e7e5e5]">
-            AI: <span className="text-[#acabab]">{aiLabel ?? "Not set up. New files wait in Dump until you add it in Settings."}</span>
+            AI:{" "}
+            <span className="text-[#acabab]">
+              {aiLabel ?? "Not set up. New files wait in Dump until you add it in Settings."}
+            </span>
           </span>
         </div>
       </div>
 
-      {error && (
-        <p className="text-xs text-red-400 bg-red-500/10 px-3 py-2 rounded-lg mb-4">{error}</p>
-      )}
+      {error && <p className="text-xs text-red-400 bg-red-500/10 px-3 py-2 rounded-lg mb-4">{error}</p>}
 
       <button
         onClick={onFinish}

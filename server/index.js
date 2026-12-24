@@ -75,7 +75,6 @@ db.prepare(`INSERT OR IGNORE INTO chats (id, title) VALUES (?, ?)`).run(
   "Telegram Bot",
 );
 
-// ── Settings table ──
 db.prepare(
   `
   CREATE TABLE IF NOT EXISTS settings (
@@ -167,7 +166,6 @@ if (!Number.isFinite(ALLOWED_USER_ID)) {
   process.exit(1);
 }
 
-// ── LLM Abstraction Layer ──
 // Unified interface for Gemini and Ollama
 
 // Resolve which model to use for a given feature
@@ -511,13 +509,11 @@ async function searchContext(query, topK = 3) {
   });
 }
 
-// ── Session state (single-user bot) ──
 let activeProjectId = null;
 let lastGeneratedDocument = null;
 let lastDocumentTitle = null;
 let currentChatId = TELEGRAM_CHAT_ID; // tracks the active conversation
 
-// ── Conversation management ──
 function createTelegramChat(title) {
   const id = `telegram-${Date.now()}`;
   db.prepare("INSERT OR IGNORE INTO chats (id, title) VALUES (?, ?)").run(
@@ -574,18 +570,15 @@ function saveExportToActiveProject(filename, buffer) {
     : ", but it could not be saved to the project directory";
 }
 
-// ── Dynamic kendall home directory ──
 function getKendallHome() {
   const configured = getSetting("kendall_home");
   if (configured) return configured;
   return join(os.homedir(), "Desktop", "kendall");
 }
 
-// ── Projects directory ──
 const PROJECTS_DIR = join(getKendallHome(), "Projects");
 const TRASH_DIR = join(os.homedir(), ".Trash");
 
-// ── Bot's own folder (memory, generated files, exports) ──
 const BOT_DIR = join(getKendallHome(), "Kendall");
 const BOT_FILES_DIR = join(BOT_DIR, "Files");
 const BOT_MEMORY_DIR = join(BOT_DIR, "Memory");
@@ -633,7 +626,6 @@ function appendBotMemory(note) {
   fs.appendFileSync(memoryFile, entry, "utf-8");
 }
 
-// ── Telegram file receiving ──
 // Download a file from Telegram, returns { buffer, filePath }
 async function downloadTelegramFile(ctx, fileId) {
   const fileLink = await ctx.telegram.getFileLink(fileId);
@@ -731,7 +723,6 @@ async function indexFileIntoDb(filename, content, sourcePath) {
   return { id: result.lastInsertRowid, updated: false };
 }
 
-// ── Project DB helpers ──
 function getProjectsList() {
   return db.prepare("SELECT * FROM projects ORDER BY created_at DESC").all();
 }
@@ -781,7 +772,6 @@ const removeProjectRows = db.transaction((id) => {
   db.prepare("DELETE FROM projects WHERE id = ?").run(id);
 });
 
-// ── Project deletion ──
 // Nothing is deleted until the user presses the button sent here. The model can
 // only ask for that message: no tool takes or returns the button's token.
 const confirmations = createConfirmations();
@@ -910,7 +900,6 @@ async function findFiles(query, topK = 5) {
   return combined.slice(0, topK);
 }
 
-// ── Agentic Document Generation (server-side, mirrors rag.ts) ──
 async function generateDocumentServer(
   prompt,
   projectName,
@@ -1090,7 +1079,6 @@ Rules:
   return result.trim();
 }
 
-// ── PDF/DOCX generation ──
 function generatePDFBuffer(title, content) {
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({ margin: 50 });
@@ -1126,7 +1114,6 @@ async function generateDOCXBuffer(title, content) {
   return Packer.toBuffer(doc);
 }
 
-// ── Function calling tool definitions ──
 const workTools = [
   {
     functionDeclarations: [
@@ -1759,7 +1746,6 @@ bot.command("reset", (ctx) => {
   return safeReply(ctx, "Conversation and session cleared.");
 });
 
-// ── /help ──
 bot.command("help", (ctx) => {
   return safeReply(
     ctx,
@@ -1786,7 +1772,6 @@ Work:
   );
 });
 
-// ── /newchat ──
 bot.command("newchat", (ctx) => {
   const chatId = createTelegramChat(
     `Telegram ${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString()}`,
@@ -1798,7 +1783,6 @@ bot.command("newchat", (ctx) => {
   );
 });
 
-// ── /history ──
 bot.command("history", (ctx) => {
   const chats = getTelegramChats();
   if (chats.length === 0) return safeReply(ctx, "No conversation history yet.");
@@ -1812,7 +1796,6 @@ bot.command("history", (ctx) => {
   return safeReply(ctx, `Conversations:\n\n${list}\n\nUse /loadchat <number> to switch.`);
 });
 
-// ── /loadchat <number> ──
 bot.command("loadchat", (ctx) => {
   const arg = ctx.message.text.replace(/^\/loadchat\s*/i, "").trim();
   const num = parseInt(arg, 10);
@@ -1849,7 +1832,6 @@ bot.command("loadchat", (ctx) => {
   return safeReply(ctx, `Switched to: ${chat.title}${preview}`);
 });
 
-// ── /projects ──
 bot.command("projects", (ctx) => {
   const projects = getProjectsList();
   if (projects.length === 0) {
@@ -1865,7 +1847,6 @@ bot.command("projects", (ctx) => {
   return safeReply(ctx, `Projects:\n\n${list}`);
 });
 
-// ── /newproject <name> ──
 bot.command("newproject", (ctx) => {
   const name = ctx.message.text.replace(/^\/newproject\s*/i, "").trim();
   if (!name) return safeReply(ctx, "Usage: /newproject <name>");
@@ -1877,7 +1858,6 @@ bot.command("newproject", (ctx) => {
   );
 });
 
-// ── /deleteproject <name> ──
 bot.command("deleteproject", (ctx) => {
   const name = ctx.message.text.replace(/^\/deleteproject\s*/i, "").trim();
   if (!name) return safeReply(ctx, "Usage: /deleteproject <name>");
@@ -1898,7 +1878,6 @@ bot.action(/^delproj:(yes|no):([0-9a-f]+)$/, async (ctx) => {
   }
 });
 
-// ── /project <name> ──
 bot.command("project", (ctx) => {
   const name = ctx.message.text.replace(/^\/project\s*/i, "").trim();
   if (!name) {
@@ -1932,7 +1911,6 @@ bot.command("project", (ctx) => {
   );
 });
 
-// ── /files ──
 bot.command("files", (ctx) => {
   if (!activeProjectId)
     return safeReply(ctx, "No active project. Use /project <name> first.");
@@ -1950,7 +1928,6 @@ bot.command("files", (ctx) => {
   return safeReply(ctx, `Files in "${project.name}":\n\n${list}`);
 });
 
-// ── /link <query> ──
 bot.command("link", async (ctx) => {
   if (!activeProjectId)
     return safeReply(ctx, "No active project. Use /project <name> first.");
@@ -1984,7 +1961,6 @@ bot.command("link", async (ctx) => {
   }
 });
 
-// ── /unlink <filename> ──
 bot.command("unlink", (ctx) => {
   if (!activeProjectId)
     return safeReply(ctx, "No active project. Use /project <name> first.");
@@ -2005,7 +1981,6 @@ bot.command("unlink", (ctx) => {
   return safeReply(ctx, `Unlinked "${match.filename}".`);
 });
 
-// ── /generate <prompt> ──
 bot.command("generate", async (ctx) => {
   if (!activeProjectId)
     return safeReply(ctx, "No active project. Use /project <name> first.");
@@ -2076,7 +2051,6 @@ bot.command("generate", async (ctx) => {
   }
 });
 
-// ── /revise <instructions> ──
 bot.command("revise", async (ctx) => {
   if (!activeProjectId)
     return safeReply(ctx, "No active project. Use /project <name> first.");
@@ -2126,7 +2100,6 @@ bot.command("revise", async (ctx) => {
   }
 });
 
-// ── /pdf ──
 bot.command("pdf", async (ctx) => {
   if (!lastGeneratedDocument)
     return safeReply(ctx, "No document to export. Use /generate first.");
@@ -2149,7 +2122,6 @@ bot.command("pdf", async (ctx) => {
   }
 });
 
-// ── /docx ──
 bot.command("docx", async (ctx) => {
   if (!lastGeneratedDocument)
     return safeReply(ctx, "No document to export. Use /generate first.");
@@ -2197,7 +2169,6 @@ async function answerWithTools(
   await safeReply(ctx, text);
 }
 
-// ── File/Document receiving ──
 bot.on("document", async (ctx) => {
   const chatId = currentChatId;
   const doc = ctx.message.document;
@@ -2279,7 +2250,6 @@ bot.on("document", async (ctx) => {
   }
 });
 
-// ── Photo receiving ──
 bot.on("photo", async (ctx) => {
   const chatId = currentChatId;
   const photos = ctx.message.photo;
@@ -2348,7 +2318,6 @@ bot.on("photo", async (ctx) => {
   }
 });
 
-// ── Regular text messages → autonomous intelligent agent ──
 bot.on("text", async (ctx) => {
   const chatId = currentChatId; // start_new_chat may change it mid-turn
   const userText = ctx.message.text.trim();

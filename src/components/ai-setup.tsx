@@ -1,12 +1,19 @@
 import { useEffect, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { describeError } from "../lib/errors";
-import { getConfig, getProvider, PROVIDERS, saveConfig, saveProvider, type Provider, type ProviderConfig } from "../services/llm";
+import {
+  getConfig,
+  getProvider,
+  PROVIDERS,
+  saveConfig,
+  saveProvider,
+  type Provider,
+  type ProviderConfig,
+} from "../services/llm";
 
 const DEFAULT_CONFIG = (provider: Provider): ProviderConfig =>
   Object.fromEntries(provider.fields.map((f) => [f.key, f.defaultValue ?? ""]));
 
-/** Choose an AI provider and connect to it. The fields come from the provider itself. */
 export function AISetup({ onConnected }: { onConnected?: (provider: Provider) => void }) {
   const [selected, setSelected] = useState<Provider>(PROVIDERS[0]);
   const [config, setConfig] = useState<ProviderConfig>(DEFAULT_CONFIG(PROVIDERS[0]));
@@ -87,7 +94,11 @@ export function AISetup({ onConnected }: { onConnected?: (provider: Provider) =>
             />
             <p className="text-xs text-[#acabab] mt-1.5">
               {field.help}{" "}
-              <button type="button" onClick={() => openUrl(field.link.url)} className="text-[#adc6ff] hover:underline cursor-pointer">
+              <button
+                type="button"
+                onClick={() => openUrl(field.link.url)}
+                className="text-[#adc6ff] hover:underline cursor-pointer"
+              >
                 {field.link.label}
               </button>
             </p>

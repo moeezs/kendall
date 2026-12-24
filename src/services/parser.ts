@@ -2,13 +2,11 @@ import { readTextFile, readFile } from "@tauri-apps/plugin-fs";
 import mammoth from "mammoth";
 import Tesseract from "tesseract.js";
 import * as pdfjsLib from "pdfjs-dist";
-
-
 import pdfWorkerSrc from "pdfjs-dist/build/pdf.worker.min.mjs?raw";
+
 const workerBlob = new Blob([pdfWorkerSrc], { type: "application/javascript" });
 pdfjsLib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(workerBlob);
 
-// Helpers
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function toError(err: unknown, fallback: string): Error {
@@ -21,11 +19,7 @@ function toError(err: unknown, fallback: string): Error {
   }
 }
 
-async function readFileWithRetry(
-  filePath: string,
-  attempts = 8,
-  delayMs = 300
-): Promise<Uint8Array> {
+async function readFileWithRetry(filePath: string, attempts = 8, delayMs = 300): Promise<Uint8Array> {
   let lastError: unknown;
   for (let i = 0; i < attempts; i++) {
     try {
@@ -40,7 +34,6 @@ async function readFileWithRetry(
   throw toError(lastError, `Failed to read file after ${attempts} attempts: ${filePath}`);
 }
 
-/** Normalize whitespace: collapse runs, trim each line, drop blank lines. */
 function cleanText(raw: string): string {
   return raw
     .split("\n")
@@ -48,8 +41,6 @@ function cleanText(raw: string): string {
     .filter(Boolean)
     .join("\n");
 }
-
-// PDF
 
 async function extractPdf(filePath: string): Promise<string> {
   const pdfBytes = await readFileWithRetry(filePath);
@@ -70,8 +61,7 @@ async function extractPdf(filePath: string): Promise<string> {
   for (let i = 1; i <= pdf.numPages; i++) {
     const page = await pdf.getPage(i);
 
-    // Use streamTextContent + reader instead of getTextContent(),
-    // because Tauri's WKWebView doesn't support async iteration on ReadableStream.
+    // getTextContent() needs async iteration of streams, which the Mac webview doesn't support.
     const stream = page.streamTextContent();
     const reader = stream.getReader();
     const allItems: any[] = [];
@@ -81,7 +71,6 @@ async function extractPdf(filePath: string): Promise<string> {
       if (value?.items) allItems.push(...value.items);
     }
 
-    // Reconstruct text respecting vertical gaps (new lines)
     let lastY: number | null = null;
     let line = "";
     const lines: string[] = [];
@@ -90,8 +79,8 @@ async function extractPdf(filePath: string): Promise<string> {
       if (!("str" in item) || typeof item.str !== "string") continue;
       const y = item.transform?.[5] as number | undefined;
 
-      if (lastY !== null && y !== undefined && Math.abs(y - lastY) > 2) {
-        // Y position jumped → new line
+      const startsNewLine = lastY !== null && y !== undefined && Math.abs(y - lastY) > 2;
+      if (startsNewLine) {
         if (line.trim()) lines.push(line.trim());
         line = "";
       }
@@ -110,8 +99,6 @@ async function extractPdf(filePath: string): Promise<string> {
   return fullText;
 }
 
-// DOCX
-
 async function extractDocx(filePath: string): Promise<string> {
   const bytes = await readFileWithRetry(filePath);
   const result = await mammoth.extractRawText({
@@ -119,8 +106,6 @@ async function extractDocx(filePath: string): Promise<string> {
   });
   return result.value;
 }
-
-// Images
 
 async function extractImage(filePath: string, ext: string): Promise<string> {
   const bytes = await readFileWithRetry(filePath);
@@ -134,8 +119,6 @@ async function extractImage(filePath: string, ext: string): Promise<string> {
     URL.revokeObjectURL(url);
   }
 }
-
-// API
 
 export async function extractTextFromFile(filePath: string): Promise<string> {
   const ext = filePath.split(".").pop()?.toLowerCase() ?? "";

@@ -1,4 +1,3 @@
-/** What the app uses an AI for. Each job can have its own model. */
 export type Job = "sort" | "chat" | "documents";
 
 export interface Message {
@@ -10,26 +9,18 @@ export interface ChatRequest {
   messages: Message[];
   /** Ask for a JSON object. The prompt must also say so. */
   json?: boolean;
-  /** Upper limit for the answer. */
   maxTokens?: number;
 }
 
 export interface ChatResult {
   text: string;
-  /** The answer hit the length limit, so its end is missing. */
   truncated: boolean;
 }
 
 export type LLMErrorKind =
-  | "not_set_up"
-  | "bad_key"
-  | "rate_limited"
-  | "too_long"
-  | "model_missing"
-  | "unreachable"
-  | "other";
+  "not_set_up" | "bad_key" | "rate_limited" | "too_long" | "model_missing" | "unreachable" | "other";
 
-/** The only error callers see. React to `kind`; `message` can be shown as it is. */
+/** Every AI problem arrives as this error. `message` is ready to show to the user. */
 export class LLMError extends Error {
   readonly kind: LLMErrorKind;
   readonly retryAfterMs?: number;
@@ -42,7 +33,7 @@ export class LLMError extends Error {
   }
 }
 
-/** One thing Settings asks for, such as a key or an address. */
+/** An input shown in Settings, such as an API key. */
 export interface ProviderField {
   key: string;
   label: string;
@@ -53,24 +44,22 @@ export interface ProviderField {
   link: { label: string; url: string };
 }
 
-/** Values for a provider's fields, by field key. */
 export type ProviderConfig = Record<string, string>;
 
 /**
- * Everything the app needs to know about an AI service. To add one, write a file in
- * `providers/` that exports a Provider and list it in `registry.ts`.
+ * To add an AI service, write a file in `providers/` that exports a Provider, then list it in
+ * `registry.ts`.
  */
 export interface Provider {
   id: string;
   label: string;
   description: string;
-  /** File contents stay on this Mac. Decides what the app says about privacy. */
   runsLocally: boolean;
   fields: ProviderField[];
   defaultModels: Record<Job, string>;
-  /** The most tokens one request can use, counting the question and the answer. */
+  /** Question and answer together. */
   maxRequestTokens: number;
-  /** Resolves when the service can be used, and throws an LLMError that says why not. */
+  /** Throws an LLMError if the service can't be used. */
   check(config: ProviderConfig): Promise<void>;
   listModels(config: ProviderConfig): Promise<string[]>;
   chat(request: ChatRequest, model: string, config: ProviderConfig): Promise<ChatResult>;

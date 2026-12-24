@@ -43,8 +43,6 @@ const SYSTEM_DIRS: [&str; 14] = [
     "/tmp",
 ];
 
-// ── Commands ──
-
 #[tauri::command(async)]
 pub fn allow_kendall_home(
     app: AppHandle,
@@ -99,8 +97,6 @@ impl HomeState {
             .ok_or_else(|| "The Kendall home folder isn't set up yet.".into())
     }
 }
-
-// ── Choosing the home ──
 
 fn register_home(
     current: Option<&Home>,
@@ -182,8 +178,6 @@ fn home_problem(real: &Path, user_home: &Path, system_dirs: &[&str]) -> Option<&
     }
     None
 }
-
-// ── Working inside the home ──
 
 fn check_name(name: &str) -> Result<(), String> {
     let bad = name.trim().is_empty()

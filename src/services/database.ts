@@ -1,5 +1,31 @@
 import Database from "@tauri-apps/plugin-sql";
 
+export interface FileInfo {
+  id: number;
+  path: string;
+  filename: string;
+  content_length: number | null;
+}
+
+export interface IndexedFile {
+  id: number;
+  path: string;
+  filename: string;
+  content: string | null;
+  embedding: string;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+}
+
+export interface Chat {
+  id: string;
+  title: string;
+  created_at: string;
+}
+
 let dbPromise: Promise<Database> | null = null;
 
 /** Resolves once the tables exist. Concurrent callers share one init; a failed one is retried. */
@@ -22,9 +48,7 @@ async function openDb(): Promise<Database> {
 
 /** Column names of a table, or an empty list if it doesn't exist. */
 async function getColumns(db: Database, table: string): Promise<string[]> {
-  const rows = await db.select<{ name: string }[]>(
-    `SELECT name FROM pragma_table_info('${table}')`,
-  );
+  const rows = await db.select<{ name: string }[]>(`SELECT name FROM pragma_table_info('${table}')`);
   return rows.map((r) => r.name);
 }
 
@@ -105,7 +129,6 @@ async function initDb(db: Database) {
 
   await initProjectFiles(db);
 
-  // Ensure settings table exists (can also be created by the server)
   await db.execute(`
     CREATE TABLE IF NOT EXISTS settings (
       key TEXT PRIMARY KEY,
@@ -114,14 +137,9 @@ async function initDb(db: Database) {
   `);
 }
 
-export async function saveFileRecord(
-  path: string, 
-  filename: string, 
-  content: string, 
-  embeddingVector?: number[]
-) {
+export async function saveFileRecord(path: string, filename: string, content: string, embeddingVector?: number[]) {
   const db = await getDb();
-  
+
   const embeddingString = embeddingVector ? JSON.stringify(embeddingVector) : null;
 
   await db.execute(
@@ -131,32 +149,25 @@ export async function saveFileRecord(
         content=excluded.content, 
         embedding=excluded.embedding,
         created_at=CURRENT_TIMESTAMP`,
-    [path, filename, content, embeddingString]
+    [path, filename, content, embeddingString],
   );
 }
 
-export async function getFileRecord(path: string) {
-  const db = await getDb();
-  const results = await db.select<any[]>("SELECT * FROM files WHERE path = $1", [path]);
-  return results.length > 0 ? results[0] : null;
-}
-
-
 export async function getAllFiles() {
   const db = await getDb();
-  return await db.select<any[]>("SELECT * FROM files WHERE embedding IS NOT NULL");
+  return await db.select<IndexedFile[]>("SELECT * FROM files WHERE embedding IS NOT NULL");
 }
 
 export async function getAllFilesMetadata() {
   const db = await getDb();
-  return await db.select<any[]>("SELECT id, path, filename, length(content) as content_length FROM files WHERE embedding IS NOT NULL");
+  return await db.select<FileInfo[]>(
+    "SELECT id, path, filename, length(content) as content_length FROM files WHERE embedding IS NOT NULL",
+  );
 }
 
 export async function deleteFileRecord(id: number) {
   const db = await getDb();
-  console.log("Attempting to delete ID:", id);
-  const result = await db.execute("DELETE FROM files WHERE id = $1", [id]);
-  console.log("Delete query result:", result);
+  await db.execute("DELETE FROM files WHERE id = $1", [id]);
 }
 
 export async function createChat(id: string, title: string) {
@@ -167,23 +178,25 @@ export async function createChat(id: string, title: string) {
 export async function addMessage(chatId: string, role: string, content: string, sources?: string[]) {
   const db = await getDb();
   const sourcesStr = sources ? JSON.stringify(sources) : null;
-  await db.execute(
-    "INSERT INTO messages (chat_id, role, content, sources) VALUES ($1, $2, $3, $4)",
-    [chatId, role, content, sourcesStr]
-  );
+  await db.execute("INSERT INTO messages (chat_id, role, content, sources) VALUES ($1, $2, $3, $4)", [
+    chatId,
+    role,
+    content,
+    sourcesStr,
+  ]);
 }
 
 export async function getChats() {
   const db = await getDb();
-  return await db.select<any[]>("SELECT * FROM chats ORDER BY created_at DESC");
+  return await db.select<Chat[]>("SELECT * FROM chats ORDER BY created_at DESC");
 }
 
 export async function getMessages(chatId: string) {
   const db = await getDb();
   const msgs = await db.select<any[]>("SELECT * FROM messages WHERE chat_id = $1 ORDER BY id ASC", [chatId]);
-  return msgs.map(m => ({
+  return msgs.map((m) => ({
     ...m,
-    sources: m.sources ? JSON.parse(m.sources) : undefined
+    sources: m.sources ? JSON.parse(m.sources) : undefined,
   }));
 }
 
@@ -193,8 +206,6 @@ export async function deleteChat(chatId: string) {
   await db.execute("DELETE FROM chats WHERE id = $1", [chatId]);
 }
 
-// ── Projects ──
-
 export async function createProject(id: string, name: string, description: string = "") {
   const db = await getDb();
   await db.execute("INSERT INTO projects (id, name, description) VALUES ($1, $2, $3)", [id, name, description]);
@@ -202,12 +213,7 @@ export async function createProject(id: string, name: string, description: strin
 
 export async function getProjects() {
   const db = await getDb();
-  return await db.select<any[]>("SELECT * FROM projects ORDER BY created_at DESC");
-}
-
-export async function updateProject(id: string, name: string, description: string) {
-  const db = await getDb();
-  await db.execute("UPDATE projects SET name = $1, description = $2 WHERE id = $3", [name, description, id]);
+  return await db.select<Project[]>("SELECT * FROM projects ORDER BY created_at DESC");
 }
 
 export async function deleteProject(id: string) {
@@ -218,23 +224,23 @@ export async function deleteProject(id: string) {
 
 export async function getProjectFiles(projectId: string) {
   const db = await getDb();
-  return await db.select<any[]>(
+  return await db.select<FileInfo[]>(
     `SELECT f.id, f.path, f.filename, length(f.content) as content_length
      FROM project_files pf
      JOIN files f ON pf.file_id = f.id
      WHERE pf.project_id = $1`,
-    [projectId]
+    [projectId],
   );
 }
 
 export async function getProjectFileContents(projectId: string) {
   const db = await getDb();
-  return await db.select<any[]>(
+  return await db.select<Pick<IndexedFile, "id" | "path" | "filename" | "content">[]>(
     `SELECT f.id, f.path, f.filename, f.content
      FROM project_files pf
      JOIN files f ON pf.file_id = f.id
      WHERE pf.project_id = $1`,
-    [projectId]
+    [projectId],
   );
 }
 
@@ -247,4 +253,3 @@ export async function removeProjectFile(projectId: string, fileId: number) {
   const db = await getDb();
   await db.execute("DELETE FROM project_files WHERE project_id = $1 AND file_id = $2", [projectId, fileId]);
 }
-

@@ -16,7 +16,6 @@ pub fn run() {
             home::allow_kendall_home,
             home::move_into_folder,
             home::trash_project,
-            bot::server_script_path,
             bot::bot_status,
             bot::start_bot,
             bot::stop_bot,

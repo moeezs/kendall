@@ -194,7 +194,12 @@ describe("sort queue", () => {
     await t.queue.scan();
     await settle();
     expect(t.deps.classify).not.toHaveBeenCalled();
-    expect(t.events.filter((e) => e.kind === "left").map((e) => e.message).sort()).toEqual([
+    expect(
+      t.events
+        .filter((e) => e.kind === "left")
+        .map((e) => e.message)
+        .sort(),
+    ).toEqual([
       "Photos stays in Dump: folders aren't sorted.",
       "empty.txt stays in Dump: the file is empty.",
       "movie.mp4 stays in Dump: .mp4 files aren't supported yet.",
@@ -221,7 +226,11 @@ describe("sort queue", () => {
   });
 
   it("logs a scan that fails", async () => {
-    const t = setup([], { listDump: async () => { throw "forbidden path: /k/Dump"; } });
+    const t = setup([], {
+      listDump: async () => {
+        throw "forbidden path: /k/Dump";
+      },
+    });
     await t.queue.scan();
     expect(t.messages()).toEqual(["Couldn't check Dump for files. Kendall doesn't have permission to use it."]);
   });

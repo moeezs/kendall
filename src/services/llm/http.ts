@@ -21,7 +21,6 @@ interface JsonRequest {
   unreachable: string;
 }
 
-/** Sends a request and turns every failure into an LLMError. */
 export async function requestJson<T>({ url, service, headers, body, timeoutMs, unreachable }: JsonRequest): Promise<T> {
   const signal = AbortSignal.timeout(timeoutMs);
   let response: Response;
@@ -51,8 +50,7 @@ export async function requestJson<T>({ url, service, headers, body, timeoutMs, u
 
 function toError(service: string, response: Response, data: unknown): LLMError {
   const error = (data as { error?: unknown } | null)?.error;
-  const detail =
-    typeof error === "string" ? error : ((error as { message?: string } | undefined)?.message ?? "");
+  const detail = typeof error === "string" ? error : ((error as { message?: string } | undefined)?.message ?? "");
 
   switch (response.status) {
     case 401:
@@ -72,5 +70,8 @@ function toError(service: string, response: Response, data: unknown): LLMError {
   if (/context.*(length|window)|too (long|large)|reduce the length/i.test(detail)) {
     return new LLMError("too_long", `That's too much text for ${service} to read at once.`);
   }
-  return new LLMError("other", detail ? `${service} said: ${detail}` : `${service} couldn't answer (${response.status}).`);
+  return new LLMError(
+    "other",
+    detail ? `${service} said: ${detail}` : `${service} couldn't answer (${response.status}).`,
+  );
 }

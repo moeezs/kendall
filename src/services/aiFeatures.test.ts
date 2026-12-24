@@ -17,34 +17,36 @@ vi.mock("./database", () => ({
 }));
 
 import { LLMError } from "./llm/types";
-import { askKendallOS, categorizeBatch, generateDocument, reviseDocument } from "./rag";
+import { askFiles } from "./answers";
+import { categorizeFiles } from "./categorize";
+import { generateDocument, reviseDocument } from "./documents";
 
 const answer = (text: string, truncated = false) => ({ text, truncated });
 beforeEach(() => void chat.mockReset());
 
-describe("categorizeBatch", () => {
+describe("categorizeFiles", () => {
   const files = ["one", "two", "three"].map((text) => ({ fileName: "same.txt", text }));
 
   it("matches answers by id, so same-named files stay separate", async () => {
     chat.mockResolvedValue(answer('```json\n{"0": "Work", "1": "Recipes"}\n```'));
-    expect(await categorizeBatch(files, [])).toEqual(["Work", "Recipes", undefined]);
+    expect(await categorizeFiles(files, [])).toEqual(["Work", "Recipes", undefined]);
     expect(chat.mock.calls[0][0]).toBe("sort");
   });
 
   it("throws on an unreadable answer or a failed request", async () => {
     chat.mockResolvedValue(answer("Sorry, I can't."));
-    await expect(categorizeBatch(files, [])).rejects.toThrow("couldn't be understood");
+    await expect(categorizeFiles(files, [])).rejects.toThrow("couldn't be understood");
     chat.mockRejectedValue(new LLMError("unreachable", "offline"));
-    await expect(categorizeBatch(files, [])).rejects.toThrow("offline");
+    await expect(categorizeFiles(files, [])).rejects.toThrow("offline");
   });
 });
 
-describe("askKendallOS", () => {
+describe("askFiles", () => {
   it("returns only cited files and hides the sources line", async () => {
     chat.mockResolvedValue(answer("No llamas allowed.\nUSED_SOURCES: lease.pdf"));
-    expect(await askKendallOS("Can I get a llama?")).toEqual({
+    expect(await askFiles("Can I get a llama?")).toEqual({
       answer: "No llamas allowed.",
-      contextFiles: ["/k/Home/lease.pdf"],
+      sourcePaths: ["/k/Home/lease.pdf"],
     });
   });
 });

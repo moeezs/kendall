@@ -1,5 +1,12 @@
 import { useEffect, useState, useMemo } from "react";
-import { getAllFilesMetadata, deleteFileRecord, getChats, deleteChat } from "../services/database";
+import {
+  getAllFilesMetadata,
+  deleteFileRecord,
+  getChats,
+  deleteChat,
+  type Chat,
+  type FileInfo,
+} from "../services/database";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 
 interface DbSectionProps {
@@ -9,8 +16,8 @@ interface DbSectionProps {
 
 export function DbSection({ onOpenChat, onChatDeleted }: DbSectionProps) {
   const [activeTab, setActiveTab] = useState<"files" | "chats">("files");
-  const [dbFiles, setDbFiles] = useState<any[]>([]);
-  const [chatList, setChatList] = useState<any[]>([]);
+  const [dbFiles, setDbFiles] = useState<FileInfo[]>([]);
+  const [chatList, setChatList] = useState<Chat[]>([]);
   const [fileSearch, setFileSearch] = useState("");
   const [chatSearch, setChatSearch] = useState("");
   const [dirFilter, setDirFilter] = useState("all");
@@ -38,25 +45,21 @@ export function DbSection({ onOpenChat, onChatDeleted }: DbSectionProps) {
     }
   };
 
-  // Extract unique directory names from file paths
   const directories = useMemo(() => {
     const dirs = new Set<string>();
     dbFiles.forEach((f) => {
       const parts = f.path.replace(/\\/g, "/").split("/");
-      // Get the parent folder name (second to last segment)
-      if (parts.length >= 2) dirs.add(parts[parts.length - 2]);
+      const parentFolder = parts[parts.length - 2];
+      if (parentFolder) dirs.add(parentFolder);
     });
     return Array.from(dirs).sort();
   }, [dbFiles]);
 
-  // Filtered file list
   const filteredFiles = useMemo(() => {
     let list = dbFiles;
     if (fileSearch.trim()) {
       const q = fileSearch.toLowerCase();
-      list = list.filter(
-        (f) => f.filename.toLowerCase().includes(q) || f.path.toLowerCase().includes(q)
-      );
+      list = list.filter((f) => f.filename.toLowerCase().includes(q) || f.path.toLowerCase().includes(q));
     }
     if (dirFilter !== "all") {
       list = list.filter((f) => f.path.replace(/\\/g, "/").includes(`/${dirFilter}/`));
@@ -64,7 +67,6 @@ export function DbSection({ onOpenChat, onChatDeleted }: DbSectionProps) {
     return list;
   }, [dbFiles, fileSearch, dirFilter]);
 
-  // Filtered chat list
   const filteredChats = useMemo(() => {
     if (!chatSearch.trim()) return chatList;
     const q = chatSearch.toLowerCase();
@@ -73,15 +75,12 @@ export function DbSection({ onOpenChat, onChatDeleted }: DbSectionProps) {
 
   return (
     <div className="flex-1 overflow-y-auto bg-[#18181b] text-[#e7e5e5] pb-12">
-      {/* Header */}
       <div className="flex items-center justify-between pt-4 mb-8">
         <div className="flex items-center gap-3">
           <button
             onClick={() => setActiveTab("files")}
             className={`px-4 py-2 text-sm font-bold rounded-full transition-colors cursor-pointer ${
-              activeTab === "files"
-                ? "bg-[#adc6ff]/10 text-[#adc6ff]"
-                : "text-[#acabab] hover:text-[#e7e5e5]"
+              activeTab === "files" ? "bg-[#adc6ff]/10 text-[#adc6ff]" : "text-[#acabab] hover:text-[#e7e5e5]"
             }`}
           >
             Embeddings
@@ -89,9 +88,7 @@ export function DbSection({ onOpenChat, onChatDeleted }: DbSectionProps) {
           <button
             onClick={() => setActiveTab("chats")}
             className={`px-4 py-2 text-sm font-bold rounded-full transition-colors cursor-pointer ${
-              activeTab === "chats"
-                ? "bg-[#adc6ff]/10 text-[#adc6ff]"
-                : "text-[#acabab] hover:text-[#e7e5e5]"
+              activeTab === "chats" ? "bg-[#adc6ff]/10 text-[#adc6ff]" : "text-[#acabab] hover:text-[#e7e5e5]"
             }`}
           >
             Chats
@@ -106,9 +103,8 @@ export function DbSection({ onOpenChat, onChatDeleted }: DbSectionProps) {
         </button>
       </div>
 
-      {/* Files Tab */}
-      {activeTab === "files" && (
-        dbFiles.length === 0 ? (
+      {activeTab === "files" &&
+        (dbFiles.length === 0 ? (
           <div className="flex flex-col items-center justify-center pt-24 opacity-60">
             <span className="material-symbols-outlined text-5xl text-[#acabab] mb-4">database</span>
             <p className="text-[#acabab] text-sm">No files indexed yet.</p>
@@ -116,7 +112,6 @@ export function DbSection({ onOpenChat, onChatDeleted }: DbSectionProps) {
           </div>
         ) : (
           <div className="space-y-2">
-            {/* Search + Filter bar */}
             <div className="flex items-center gap-2 mb-3">
               <div className="flex-1 flex items-center gap-2 border border-[#474848]/30 rounded-lg px-3 h-9">
                 <span className="material-symbols-outlined text-sm text-[#acabab]">search</span>
@@ -125,7 +120,7 @@ export function DbSection({ onOpenChat, onChatDeleted }: DbSectionProps) {
                   placeholder="Search files..."
                   value={fileSearch}
                   onChange={(e) => setFileSearch(e.target.value)}
-                  style={{ background: 'transparent' }}
+                  style={{ background: "transparent" }}
                   className="flex-1 text-xs text-[#e7e5e5] placeholder:text-[#acabab]/50 outline-none caret-[#adc6ff] border-none"
                 />
               </div>
@@ -136,7 +131,9 @@ export function DbSection({ onOpenChat, onChatDeleted }: DbSectionProps) {
               >
                 <option value="all">All folders</option>
                 {directories.map((d) => (
-                  <option key={d} value={d}>{d}</option>
+                  <option key={d} value={d}>
+                    {d}
+                  </option>
                 ))}
               </select>
               <span className="text-[10px] text-[#acabab]/50 font-mono whitespace-nowrap">
@@ -144,14 +141,17 @@ export function DbSection({ onOpenChat, onChatDeleted }: DbSectionProps) {
               </span>
             </div>
 
-            {/* File rows — compact single-line */}
             {filteredFiles.map((f) => (
               <div
                 key={f.id}
                 className="group flex items-center gap-3 bg-[#202022] rounded-lg px-4 py-2.5 border border-transparent hover:border-[#474848]/20 hover:bg-[#28282a] transition-all"
               >
                 <span className="material-symbols-outlined text-[#acabab] group-hover:text-[#adc6ff] transition-colors text-base shrink-0">
-                  {f.filename.endsWith(".pdf") ? "description" : f.filename.match(/\.(png|jpg|jpeg)$/i) ? "image" : "article"}
+                  {f.filename.endsWith(".pdf")
+                    ? "description"
+                    : f.filename.match(/\.(png|jpg|jpeg)$/i)
+                      ? "image"
+                      : "article"}
                 </span>
                 <div className="min-w-0 flex-1 flex items-center gap-3">
                   <span className="text-sm font-medium text-[#e7e5e5] truncate">{f.filename}</span>
@@ -188,12 +188,10 @@ export function DbSection({ onOpenChat, onChatDeleted }: DbSectionProps) {
               </div>
             ))}
           </div>
-        )
-      )}
+        ))}
 
-      {/* Chats Tab */}
-      {activeTab === "chats" && (
-        chatList.length === 0 ? (
+      {activeTab === "chats" &&
+        (chatList.length === 0 ? (
           <div className="flex flex-col items-center justify-center pt-24 opacity-60">
             <span className="material-symbols-outlined text-5xl text-[#acabab] mb-4">forum</span>
             <p className="text-[#acabab] text-sm">No chat history yet.</p>
@@ -201,7 +199,6 @@ export function DbSection({ onOpenChat, onChatDeleted }: DbSectionProps) {
           </div>
         ) : (
           <div className="space-y-2">
-            {/* Search bar */}
             <div className="flex items-center gap-2 border border-[#474848]/30 rounded-lg px-3 h-9 mb-3">
               <span className="material-symbols-outlined text-sm text-[#acabab]">search</span>
               <input
@@ -209,12 +206,10 @@ export function DbSection({ onOpenChat, onChatDeleted }: DbSectionProps) {
                 placeholder="Search chats..."
                 value={chatSearch}
                 onChange={(e) => setChatSearch(e.target.value)}
-                style={{ background: 'transparent' }}
+                style={{ background: "transparent" }}
                 className="flex-1 text-xs text-[#e7e5e5] placeholder:text-[#acabab]/50 outline-none caret-[#adc6ff] border-none"
               />
-              <span className="text-[10px] text-[#acabab]/50 font-mono">
-                {filteredChats.length}
-              </span>
+              <span className="text-[10px] text-[#acabab]/50 font-mono">{filteredChats.length}</span>
             </div>
 
             {filteredChats.map((c) => (
@@ -251,8 +246,7 @@ export function DbSection({ onOpenChat, onChatDeleted }: DbSectionProps) {
               </div>
             ))}
           </div>
-        )
-      )}
+        ))}
     </div>
   );
 }

@@ -174,19 +174,12 @@ fn probe(port: u16) -> Probe {
     }
 }
 
-// ── Commands ──
-
 fn script_path() -> Result<PathBuf, String> {
     Ok(Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .ok_or("could not resolve project root")?
         .join("server")
         .join("index.js"))
-}
-
-#[tauri::command]
-pub fn server_script_path() -> Result<String, String> {
-    Ok(script_path()?.to_string_lossy().into_owned())
 }
 
 #[tauri::command(async)]

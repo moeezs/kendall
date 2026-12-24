@@ -34,7 +34,10 @@ describe.skipIf(!sqlite)("getDb", () => {
     INSERT INTO files (id, path, filename) VALUES (7, '/k/a.txt', 'a.txt');
     INSERT INTO projects (id, name) VALUES ('p', 'P');`;
   const links = (db: DatabaseSync) =>
-    db.prepare("SELECT project_id, file_id FROM project_files").all().map((r) => ({ ...r }));
+    db
+      .prepare("SELECT project_id, file_id FROM project_files")
+      .all()
+      .map((r) => ({ ...r }));
 
   it("opens once for concurrent callers", async () => {
     open();
@@ -49,7 +52,12 @@ describe.skipIf(!sqlite)("getDb", () => {
       CREATE TABLE project_files (project_id TEXT NOT NULL, file_id INTEGER NOT NULL, PRIMARY KEY (project_id, file_id));
       INSERT INTO project_files VALUES ('p', 7);`);
     const good = wrap(db);
-    load.mockResolvedValueOnce({ ...good, select: async () => { throw "database is locked"; } });
+    load.mockResolvedValueOnce({
+      ...good,
+      select: async () => {
+        throw "database is locked";
+      },
+    });
     const getDb = await freshGetDb();
     await expect(getDb()).rejects.toBe("database is locked");
     await getDb();
@@ -60,7 +68,9 @@ describe.skipIf(!sqlite)("getDb", () => {
     const db = open(`${base}
       CREATE TABLE project_files (id INTEGER PRIMARY KEY, project_id TEXT, file_path TEXT);
       INSERT INTO project_files (project_id, file_path) VALUES ('p', '/k/a.txt'), ('p', '/k/gone.txt');`);
-    await (await freshGetDb())();
+    await (
+      await freshGetDb()
+    )();
     expect(links(db)).toEqual([{ project_id: "p", file_id: 7 }]);
   });
 
@@ -68,8 +78,12 @@ describe.skipIf(!sqlite)("getDb", () => {
     const db = open(`${base}
       CREATE TABLE project_files (project_id TEXT, label TEXT);
       INSERT INTO project_files VALUES ('p', 'x');`);
-    await (await freshGetDb())();
-    await (await freshGetDb())();
+    await (
+      await freshGetDb()
+    )();
+    await (
+      await freshGetDb()
+    )();
     expect(links(db)).toEqual([]);
     expect(db.prepare("SELECT label FROM project_files_legacy").all()).toHaveLength(1);
   });
