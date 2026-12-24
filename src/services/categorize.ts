@@ -10,8 +10,6 @@ export async function categorizeFiles(
   files: { fileName: string; text: string }[],
   availableFolders: string[],
 ): Promise<unknown[]> {
-  if (files.length === 0) return [];
-
   const filePreviews = files.map((file, id) => ({
     id,
     fileName: file.fileName,
@@ -39,6 +37,6 @@ export async function categorizeFiles(
     json: true,
     maxTokens: 1500,
   });
-  const folderById = parseJsonObject(text);
+  const folderById = parseJsonObject<Record<string, unknown>>(text);
   return files.map((_, id) => folderById[id]);
 }

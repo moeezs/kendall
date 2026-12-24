@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { fileIcon } from "../../lib/utils";
 import {
   addProjectFile,
   getAllFilesMetadata,
@@ -8,12 +9,6 @@ import {
   type FileInfo,
   type Project,
 } from "../../services/database";
-
-function fileIcon(filename: string): string {
-  if (filename.endsWith(".pdf")) return "description";
-  if (/\.(png|jpg|jpeg)$/i.test(filename)) return "image";
-  return "article";
-}
 
 export function ProjectFiles({ project }: { project: Project }) {
   const [linkedFiles, setLinkedFiles] = useState<FileInfo[]>([]);
@@ -44,9 +39,7 @@ export function ProjectFiles({ project }: { project: Project }) {
   return (
     <>
       <div className="w-60 shrink-0 flex flex-col border-r border-[#474848]/20 px-4 pt-2 pb-4 overflow-hidden">
-        <div className="shrink-0 mb-4">
-          <h2 className="text-base font-bold text-[#e7e5e5] truncate">{project.name}</h2>
-        </div>
+        <h2 className="shrink-0 mb-4 text-base font-bold text-[#e7e5e5] truncate">{project.name}</h2>
 
         <div className="shrink-0 flex items-center justify-between mb-2">
           <h3 className="text-[10px] font-bold text-[#acabab] uppercase tracking-widest">Files</h3>
@@ -143,8 +136,7 @@ function FilePicker({ linkedFiles, onToggle, onClose }: FilePickerProps) {
             placeholder="Search indexed files..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            style={{ background: "transparent" }}
-            className="flex-1 text-xs text-[#e7e5e5] placeholder:text-[#acabab]/50 outline-none caret-[#adc6ff] border-none"
+            className="flex-1 bg-transparent text-xs text-[#e7e5e5] placeholder:text-[#acabab]/50 outline-none caret-[#adc6ff] border-none"
           />
         </div>
         <div className="flex-1 overflow-y-auto space-y-1">

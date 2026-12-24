@@ -1,6 +1,4 @@
-import { TELEGRAM_BOT } from "../../lib/features";
 import type { Project } from "../../services/database";
-import { BotToggle } from "./bot-toggle";
 
 interface ProjectSidebarProps {
   projects: Project[];
@@ -49,8 +47,6 @@ export function ProjectSidebar({ projects, activeId, onSelect, onNew, onDelete }
           </div>
         ))}
       </div>
-
-      {TELEGRAM_BOT && <BotToggle />}
     </aside>
   );
 }

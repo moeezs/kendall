@@ -1,5 +1,5 @@
 import { requestJson } from "../http";
-import { LLMError, type Provider, type ProviderConfig } from "../types";
+import type { Provider, ProviderConfig } from "../types";
 
 const DEFAULT_URL = "http://localhost:11434";
 const CONTEXT_TOKENS = 8192;
@@ -34,7 +34,7 @@ export const ollama: Provider = {
   async check(config) {
     const models = await this.listModels(config);
     if (models.length === 0) {
-      throw new LLMError("model_missing", "Ollama is running but has no models yet. Download one in Ollama first.");
+      throw new Error("Ollama is running but has no models yet. Download one in Ollama first.");
     }
   },
 

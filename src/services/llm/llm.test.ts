@@ -78,25 +78,25 @@ describe.each(PROVIDERS)("$label", (provider) => {
   });
 
   it.each([
-    [401, "bad_key"],
-    [404, "model_missing"],
-    [413, "too_long"],
-    [500, "unreachable"],
-    [400, "other"],
-  ])("turns status %i into %s", async (status, kind) => {
+    [401, "didn't accept this API key"],
+    [404, "doesn't have this model"],
+    [413, "too much text"],
+    [500, "having problems"],
+    [400, "said: x"],
+  ])("explains status %i", async (status, message) => {
     await use(provider);
     fetchMock.mockResolvedValue(reply({ error: { message: "x" } }, status));
-    await expect(ask()).rejects.toMatchObject({ kind });
+    await expect(ask()).rejects.toThrow(message);
   });
 
   it("reports a lost connection, an empty answer and an unreadable one", async () => {
     await use(provider);
     fetchMock.mockRejectedValueOnce(new TypeError("Load failed"));
-    await expect(ask()).rejects.toMatchObject({ kind: "unreachable" });
+    await expect(ask()).rejects.toThrow(provider.id === "groq" ? "couldn't reach" : "can't find");
     fetchMock.mockResolvedValueOnce(reply(answer("")));
-    await expect(ask()).rejects.toMatchObject({ kind: "other" });
+    await expect(ask()).rejects.toThrow("empty answer");
     fetchMock.mockResolvedValueOnce(reply("<html>"));
-    await expect(ask()).rejects.toMatchObject({ kind: "other" });
+    await expect(ask()).rejects.toThrow("couldn't read");
   });
 });
 
@@ -105,9 +105,9 @@ describe("shared behaviour", () => {
   const ok = FORMATS.groq.answer("ok");
 
   it("needs a provider and a key", async () => {
-    await expect(ask()).rejects.toMatchObject({ kind: "not_set_up" });
+    await expect(ask()).rejects.toThrow("Set up AI");
     await saveProvider(groq);
-    await expect(ask()).rejects.toMatchObject({ kind: "not_set_up" });
+    await expect(ask()).rejects.toThrow("Add your Groq API key");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -127,23 +127,8 @@ describe("shared behaviour", () => {
   it("doesn't sit through a long limit", async () => {
     await use(groq);
     fetchMock.mockResolvedValue(reply({ error: { message: "try again in 2h" } }, 429));
-    await expect(ask()).rejects.toMatchObject({ kind: "rate_limited", message: expect.stringContaining("2 hours") });
+    await expect(ask()).rejects.toThrow("Try again later");
     expect(fetchMock).toHaveBeenCalledTimes(1);
-  });
-
-  it("sends one request at a time to a model, and carries on after a failure", async () => {
-    await use(groq);
-    let open = 0;
-    let most = 0;
-    fetchMock.mockImplementation(async () => {
-      most = Math.max(most, ++open);
-      await new Promise((r) => setTimeout(r, 5));
-      open--;
-      return fetchMock.mock.calls.length === 1 ? reply({}, 500) : reply(ok);
-    });
-    const results = await Promise.allSettled([ask(), ask(), ask()]);
-    expect(results.map((r) => r.status)).toEqual(["rejected", "fulfilled", "fulfilled"]);
-    expect(most).toBe(1);
   });
 
   it("hides a local model's thinking", async () => {

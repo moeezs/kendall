@@ -20,211 +20,161 @@ export interface Project {
   name: string;
 }
 
+type Role = "user" | "ai";
+
+interface StoredMessage {
+  role: Role;
+  content: string;
+  sources: string | null;
+}
+
 export interface Chat {
   id: string;
   title: string;
   created_at: string;
 }
 
-let dbPromise: Promise<Database> | null = null;
+const TABLES = [
+  `CREATE TABLE IF NOT EXISTS files (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    path TEXT UNIQUE NOT NULL,
+    filename TEXT NOT NULL,
+    content TEXT,
+    embedding TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  )`,
+  `CREATE TABLE IF NOT EXISTS chats (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  )`,
+  `CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    sources TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY(chat_id) REFERENCES chats(id) ON DELETE CASCADE
+  )`,
+  `CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  )`,
+  `CREATE TABLE IF NOT EXISTS project_files (
+    project_id TEXT NOT NULL,
+    file_id INTEGER NOT NULL,
+    PRIMARY KEY (project_id, file_id),
+    FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+    FOREIGN KEY(file_id) REFERENCES files(id) ON DELETE CASCADE
+  )`,
+  `CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  )`,
+];
 
-/** Resolves once the tables exist. Concurrent callers share one init; a failed one is retried. */
-export function getDb(): Promise<Database> {
-  if (!dbPromise) {
-    const attempt = openDb();
-    dbPromise = attempt;
-    attempt.catch(() => {
-      if (dbPromise === attempt) dbPromise = null;
-    });
-  }
-  return dbPromise;
-}
+let dbPromise: Promise<Database> | null = null;
 
 async function openDb(): Promise<Database> {
   const db = await Database.load("sqlite:kendall.db");
-  await initDb(db);
+  for (const table of TABLES) await db.execute(table);
   return db;
 }
 
-/** Column names of a table, or an empty list if it doesn't exist. */
-async function getColumns(db: Database, table: string): Promise<string[]> {
-  const rows = await db.select<{ name: string }[]>(`SELECT name FROM pragma_table_info('${table}')`);
-  return rows.map((r) => r.name);
+function getDb(): Promise<Database> {
+  dbPromise ??= openDb().catch((err) => {
+    dbPromise = null;
+    throw err;
+  });
+  return dbPromise;
 }
 
-/**
- * Creates project_files. A table left by an early version with other columns is renamed first and
- * its links are copied over. Each step can be repeated, so an interrupted run finishes next launch.
- */
-async function initProjectFiles(db: Database) {
-  const columns = await getColumns(db, "project_files");
-  if (columns.length > 0 && !(columns.includes("project_id") && columns.includes("file_id"))) {
-    await db.execute("ALTER TABLE project_files RENAME TO project_files_legacy");
-  }
-
-  await db.execute(`
-    CREATE TABLE IF NOT EXISTS project_files (
-      project_id TEXT NOT NULL,
-      file_id INTEGER NOT NULL,
-      PRIMARY KEY (project_id, file_id),
-      FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
-      FOREIGN KEY(file_id) REFERENCES files(id) ON DELETE CASCADE
-    );
-  `);
-
-  const legacy = await getColumns(db, "project_files_legacy");
-  const pathColumn = ["file_path", "path"].find((c) => legacy.includes(c));
-  // If the old rows can't be matched to files, the legacy table is kept rather than lost.
-  if (!legacy.includes("project_id") || !pathColumn) return;
-  await db.execute(`
-    INSERT OR IGNORE INTO project_files (project_id, file_id)
-    SELECT old.project_id, f.id
-    FROM project_files_legacy old
-    JOIN files f ON f.path = old.${pathColumn}
-    JOIN projects p ON p.id = old.project_id
-  `);
-  await db.execute("DROP TABLE project_files_legacy");
+export async function select<Row>(query: string, values?: unknown[]): Promise<Row[]> {
+  return (await getDb()).select<Row[]>(query, values);
 }
 
-async function initDb(db: Database) {
-  await db.execute(`
-    CREATE TABLE IF NOT EXISTS files (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      path TEXT UNIQUE NOT NULL,
-      filename TEXT NOT NULL,
-      content TEXT,
-      embedding TEXT,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    );
-  `);
-
-  await db.execute(`
-    CREATE TABLE IF NOT EXISTS chats (
-      id TEXT PRIMARY KEY,
-      title TEXT NOT NULL,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    );
-  `);
-
-  await db.execute(`
-    CREATE TABLE IF NOT EXISTS messages (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      chat_id TEXT NOT NULL,
-      role TEXT NOT NULL,
-      content TEXT NOT NULL,
-      sources TEXT,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY(chat_id) REFERENCES chats(id) ON DELETE CASCADE
-    );
-  `);
-
-  await db.execute(`
-    CREATE TABLE IF NOT EXISTS projects (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      description TEXT DEFAULT '',
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    );
-  `);
-
-  await initProjectFiles(db);
-
-  await db.execute(`
-    CREATE TABLE IF NOT EXISTS settings (
-      key TEXT PRIMARY KEY,
-      value TEXT NOT NULL
-    )
-  `);
+export async function execute(query: string, values?: unknown[]): Promise<void> {
+  await (await getDb()).execute(query, values);
 }
 
-export async function saveFileRecord(path: string, filename: string, content: string, embeddingVector?: number[]) {
-  const db = await getDb();
-
-  const embeddingString = embeddingVector ? JSON.stringify(embeddingVector) : null;
-
-  await db.execute(
+export async function saveFileRecord(path: string, filename: string, content: string, embedding: number[]) {
+  await execute(
     `INSERT INTO files (path, filename, content, embedding)
      VALUES ($1, $2, $3, $4)
-     ON CONFLICT(path) DO UPDATE SET 
-        content=excluded.content, 
+     ON CONFLICT(path) DO UPDATE SET
+        content=excluded.content,
         embedding=excluded.embedding,
         created_at=CURRENT_TIMESTAMP`,
-    [path, filename, content, embeddingString],
+    [path, filename, content, JSON.stringify(embedding)],
   );
 }
 
-export async function getAllFiles() {
-  const db = await getDb();
-  return await db.select<IndexedFile[]>("SELECT * FROM files WHERE embedding IS NOT NULL");
+export function getAllFiles() {
+  return select<IndexedFile>("SELECT * FROM files WHERE embedding IS NOT NULL");
 }
 
-export async function getAllFilesMetadata() {
-  const db = await getDb();
-  return await db.select<FileInfo[]>(
+export function getAllFilesMetadata() {
+  return select<FileInfo>(
     "SELECT id, path, filename, length(content) as content_length FROM files WHERE embedding IS NOT NULL",
   );
 }
 
-export async function deleteFileRecord(id: number) {
-  const db = await getDb();
-  await db.execute("DELETE FROM files WHERE id = $1", [id]);
+export function deleteFileRecord(id: number) {
+  return execute("DELETE FROM files WHERE id = $1", [id]);
 }
 
-export async function createChat(id: string, title: string) {
-  const db = await getDb();
-  await db.execute("INSERT INTO chats (id, title) VALUES ($1, $2)", [id, title]);
+export function createChat(id: string, title: string) {
+  return execute("INSERT INTO chats (id, title) VALUES ($1, $2)", [id, title]);
 }
 
-export async function addMessage(chatId: string, role: string, content: string, sources?: string[]) {
-  const db = await getDb();
-  const sourcesStr = sources ? JSON.stringify(sources) : null;
-  await db.execute("INSERT INTO messages (chat_id, role, content, sources) VALUES ($1, $2, $3, $4)", [
+export function addMessage(chatId: string, role: Role, content: string, sources?: string[]) {
+  return execute("INSERT INTO messages (chat_id, role, content, sources) VALUES ($1, $2, $3, $4)", [
     chatId,
     role,
     content,
-    sourcesStr,
+    sources ? JSON.stringify(sources) : null,
   ]);
 }
 
-export async function getChats() {
-  const db = await getDb();
-  return await db.select<Chat[]>("SELECT * FROM chats ORDER BY created_at DESC");
+export function getChats() {
+  return select<Chat>("SELECT * FROM chats ORDER BY created_at DESC");
 }
 
 export async function getMessages(chatId: string) {
-  const db = await getDb();
-  const msgs = await db.select<any[]>("SELECT * FROM messages WHERE chat_id = $1 ORDER BY id ASC", [chatId]);
-  return msgs.map((m) => ({
-    ...m,
-    sources: m.sources ? JSON.parse(m.sources) : undefined,
+  const messages = await select<StoredMessage>(
+    "SELECT role, content, sources FROM messages WHERE chat_id = $1 ORDER BY id ASC",
+    [chatId],
+  );
+  return messages.map(({ role, content, sources }) => ({
+    role,
+    content,
+    sources: sources ? (JSON.parse(sources) as string[]) : undefined,
   }));
 }
 
 export async function deleteChat(chatId: string) {
-  const db = await getDb();
-  await db.execute("DELETE FROM messages WHERE chat_id = $1", [chatId]);
-  await db.execute("DELETE FROM chats WHERE id = $1", [chatId]);
+  await execute("DELETE FROM messages WHERE chat_id = $1", [chatId]);
+  await execute("DELETE FROM chats WHERE id = $1", [chatId]);
 }
 
-export async function createProject(id: string, name: string, description: string = "") {
-  const db = await getDb();
-  await db.execute("INSERT INTO projects (id, name, description) VALUES ($1, $2, $3)", [id, name, description]);
+export function createProject(id: string, name: string) {
+  return execute("INSERT INTO projects (id, name) VALUES ($1, $2)", [id, name]);
 }
 
-export async function getProjects() {
-  const db = await getDb();
-  return await db.select<Project[]>("SELECT * FROM projects ORDER BY created_at DESC");
+export function getProjects() {
+  return select<Project>("SELECT * FROM projects ORDER BY created_at DESC");
 }
 
 export async function deleteProject(id: string) {
-  const db = await getDb();
-  await db.execute("DELETE FROM project_files WHERE project_id = $1", [id]);
-  await db.execute("DELETE FROM projects WHERE id = $1", [id]);
+  await execute("DELETE FROM project_files WHERE project_id = $1", [id]);
+  await execute("DELETE FROM projects WHERE id = $1", [id]);
 }
 
-export async function getProjectFiles(projectId: string) {
-  const db = await getDb();
-  return await db.select<FileInfo[]>(
+export function getProjectFiles(projectId: string) {
+  return select<FileInfo>(
     `SELECT f.id, f.path, f.filename, length(f.content) as content_length
      FROM project_files pf
      JOIN files f ON pf.file_id = f.id
@@ -233,10 +183,9 @@ export async function getProjectFiles(projectId: string) {
   );
 }
 
-export async function getProjectFileContents(projectId: string) {
-  const db = await getDb();
-  return await db.select<Pick<IndexedFile, "id" | "path" | "filename" | "content">[]>(
-    `SELECT f.id, f.path, f.filename, f.content
+export function getProjectFileContents(projectId: string) {
+  return select<Pick<IndexedFile, "filename" | "content">>(
+    `SELECT f.filename, f.content
      FROM project_files pf
      JOIN files f ON pf.file_id = f.id
      WHERE pf.project_id = $1`,
@@ -244,12 +193,10 @@ export async function getProjectFileContents(projectId: string) {
   );
 }
 
-export async function addProjectFile(projectId: string, fileId: number) {
-  const db = await getDb();
-  await db.execute("INSERT OR IGNORE INTO project_files (project_id, file_id) VALUES ($1, $2)", [projectId, fileId]);
+export function addProjectFile(projectId: string, fileId: number) {
+  return execute("INSERT OR IGNORE INTO project_files (project_id, file_id) VALUES ($1, $2)", [projectId, fileId]);
 }
 
-export async function removeProjectFile(projectId: string, fileId: number) {
-  const db = await getDb();
-  await db.execute("DELETE FROM project_files WHERE project_id = $1 AND file_id = $2", [projectId, fileId]);
+export function removeProjectFile(projectId: string, fileId: number) {
+  return execute("DELETE FROM project_files WHERE project_id = $1 AND file_id = $2", [projectId, fileId]);
 }

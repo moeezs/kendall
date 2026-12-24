@@ -1,4 +1,4 @@
-import { LLMError } from "./types";
+import { RateLimitError } from "./types";
 
 /** Reads waits such as "7.66s", "2m59.5s" or "1h2m" from an error message. */
 export function parseWait(message: string): number | undefined {
@@ -34,7 +34,7 @@ export async function requestJson<T>({ url, service, headers, body, timeoutMs, u
     });
     text = await response.text();
   } catch {
-    throw new LLMError("unreachable", signal.aborted ? `${service} took too long to answer.` : unreachable);
+    throw new Error(signal.aborted ? `${service} took too long to answer.` : unreachable);
   }
 
   let data: unknown;
@@ -44,34 +44,22 @@ export async function requestJson<T>({ url, service, headers, body, timeoutMs, u
     data = null;
   }
   if (!response.ok) throw toError(service, response, data);
-  if (data === null) throw new LLMError("other", `${service} sent an answer Kendall couldn't read.`);
+  if (data === null) throw new Error(`${service} sent an answer Kendall couldn't read.`);
   return data as T;
 }
 
-function toError(service: string, response: Response, data: unknown): LLMError {
-  const error = (data as { error?: unknown } | null)?.error;
-  const detail = typeof error === "string" ? error : ((error as { message?: string } | undefined)?.message ?? "");
+function toError(service: string, { status }: Response, data: unknown): Error {
+  const { error } = (data ?? {}) as { error?: string | { message?: string } };
+  const detail = (typeof error === "string" ? error : error?.message) ?? "";
 
-  switch (response.status) {
-    case 401:
-    case 403:
-      return new LLMError("bad_key", `${service} didn't accept this API key. Check that you copied all of it.`);
-    case 404:
-      return new LLMError("model_missing", `${service} doesn't have this model. Choose another one in Settings.`);
-    case 413:
-      return new LLMError("too_long", `That's too much text for ${service} to read at once.`);
-    case 429: {
-      const header = Number(response.headers.get("retry-after"));
-      const wait = parseWait(detail) ?? (header > 0 ? header * 1000 : undefined);
-      return new LLMError("rate_limited", `${service}'s usage limit was reached.`, wait);
-    }
+  if (status === 429) return new RateLimitError(`${service}'s usage limit was reached.`, parseWait(detail));
+  if (status === 401 || status === 403) {
+    return new Error(`${service} didn't accept this API key. Check that you copied all of it.`);
   }
-  if (response.status >= 500) return new LLMError("unreachable", `${service} is having problems right now.`);
-  if (/context.*(length|window)|too (long|large)|reduce the length/i.test(detail)) {
-    return new LLMError("too_long", `That's too much text for ${service} to read at once.`);
+  if (status === 404) return new Error(`${service} doesn't have this model. Choose another one in Settings.`);
+  if (status >= 500) return new Error(`${service} is having problems right now.`);
+  if (status === 413 || /context.*(length|window)|too (long|large)|reduce the length/i.test(detail)) {
+    return new Error(`That's too much text for ${service} to read at once.`);
   }
-  return new LLMError(
-    "other",
-    detail ? `${service} said: ${detail}` : `${service} couldn't answer (${response.status}).`,
-  );
+  return new Error(detail ? `${service} said: ${detail}` : `${service} couldn't answer (${status}).`);
 }

@@ -1,118 +1,16 @@
 <!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<title>Kendall for Mac</title>
-<meta name="claude:search" content="Landing page for Kendall, a free Mac app that files documents into folders and answers questions about them. An animated wooden filing cabinet with eyes catches loose papers and files them; visitors can drag papers to it, try sample questions, undo a move and compare using an API key with running locally.">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="A free Mac app that reads each file, moves it to the right folder, and answers questions about what you've saved.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gabarito:wght@600;700;800&family=Hanken+Grotesk:wght@400;500;600;700&display=swap">
-<link rel="icon" href="icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="style.css">
-</head>
-<body>
-<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="logo" viewBox="0 0 120 120"><rect width="120" height="120" rx="27" fill="#5b3e2b"/><g transform="translate(-7 4)" fill="#e6d9cd"><path d="M25 73C22 50 36 33 57 33C75 33 85 45 86 63C72 62 60 65 50 71C42 71 33 72 25 73z"/><path d="M54 73C64 65 82 63 97 67C105 69 111 74 111 78C111 81 107 81 103 80C88 76 70 75 54 73z"/><rect x="52" y="30.5" width="10" height="5" rx="2.5"/><path d="M57 36C47 43 42 56 43 71" fill="none" stroke="#5b3e2b" stroke-width="2.5"/></g></symbol></svg>
-<header class="hero" id="top">
-  <nav class="wrap nav" aria-label="Main">
-    <a class="brand" href="#top"><svg class="logo" aria-hidden="true"><use href="#logo"/></svg>Kendall</a>
-    <a href="#ask">What it does</a><a href="#privacy">Privacy</a><a href="https://github.com/moeezs/kendall">GitHub</a>
-  </nav>
-  <div class="wrap copy">
-    <h1>You drop it. Kendall files it.</h1>
-    <p>A free Mac app that reads each file, puts it in the right folder, and finds it again when you ask. Bring your own API key, or run it locally.</p>
-    <a class="btn light" data-download href="https://github.com/moeezs/kendall/releases/latest">Download for Mac</a>
-    <small data-version>For Macs with Apple silicon</small>
-  </div>
-  <div class="stage" id="stage">
-    <div class="bubble" id="bubble" role="status">Right. Let's see.</div>
-    <div class="cab" id="cab">
-      <div class="top"></div>
-      <div class="face"><span class="eye"><i></i></span><span class="eye"><i></i></span><span class="mouth"></span></div>
-      <div class="drawers">
-        <div class="dr" data-f="Finance"><div class="hole"></div><div class="front"><b>Finance</b><i></i></div></div>
-        <div class="dr" data-f="School"><div class="hole"></div><div class="front"><b>School</b><i></i></div></div>
-        <div class="dr" data-f="Work"><div class="hole"></div><div class="front"><b>Work</b><i></i></div></div>
-        <div class="dr" data-f="Home"><div class="hole"></div><div class="front"><b>Home</b><i></i></div></div>
-      </div>
-      <div class="feet"><i></i><i></i></div>
-    </div>
-    <button class="paper bill" data-f="Finance" data-say="Hydro bill. That's Finance." style="--x:7%;--y:12%;--r:-11deg"><b>Hydro</b><u></u><u></u><strong>$84.20</strong><em>hydro-bill.pdf</em></button>
-    <button class="paper graded" data-f="School" data-say="Hash tables. School." style="--x:21%;--y:46%;--r:8deg"><b>CS 240</b><u></u><u></u><u></u><strong>Due Jan 15</strong><em>assignment-3.pdf</em></button>
-    <button class="paper chart" data-f="Work" data-say="A roadmap with bars. Work." style="--x:87%;--y:4%;--r:9deg"><b>Q4 roadmap</b><span class="bars"><i style="height:35%"></i><i style="height:60%"></i><i style="height:48%"></i><i style="height:90%"></i></span><em>q4-roadmap.docx</em></button>
-    <button class="paper photo" data-f="Home" data-say="Is that a leak? Home." style="--x:67%;--y:50%;--r:-7deg"><svg viewBox="0 0 100 74" aria-hidden="true"><path fill="#b9cbd1" d="M0 0h100v74H0z"/><path fill="#7f9aa3" d="M0 48h100v26H0z"/><path fill="none" stroke="#5b3e2b" stroke-width="7" d="M18 0v26h42v14"/><path fill="#4d7381" d="M60 48q9 11 0 14-9-3 0-14"/></svg><em>IMG_4417.jpg</em></button>
-    <button class="paper receipt" data-f="Finance" data-say="Coffee. Again. Finance." style="--x:23%;--y:1%;--r:10deg"><b>Coffee</b><u></u><u></u><u></u><strong>$6.75</strong><em>receipt.png</em></button>
-    <button class="paper lease" data-f="Home" data-say="Page 9 says no llamas. Home." style="--x:88%;--y:52%;--r:-13deg"><b>Lease</b><u></u><u></u><u></u><u></u><strong class="sign">Signed</strong><em>lease.pdf</em></button>
-    <button class="paper note" data-f="School" data-say="I can read this. Barely. School." style="--x:2%;--y:56%;--r:5deg"><b>mitosis!!<br>ch. 4<br>ask prof</b><em>notes.md</em></button>
-    <button type="button" class="poke" id="poke" aria-label="Kendall, the filing cabinet"></button>
-    <button type="button" class="pause" id="pause" aria-label="Pause animation"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="ps" d="M3 2h3.5v12H3zM9.500 2H13v12H9.500z"/><path class="pl" d="M4 2l10 6-10 6z"/></svg></button>
-  </div>
-</header>
-
-<main>
-<section class="wrap ask" id="ask">
-  <h2>Ask, and it opens the right drawer</h2>
-  <p class="lead">Type a question in plain words. Kendall answers from your files and shows you the line it read.</p>
-  <div class="qs" role="group" aria-label="Sample questions"></div>
-  <div class="window">
-    <div class="bar"><i></i><i></i><i></i><span>Ask</span></div>
-    <div class="chat">
-      <p class="me" id="q"></p>
-      <div class="flick" id="flick" aria-hidden="true"></div>
-      <p class="ans" id="a"></p>
-      <div class="src" id="src"><div><b id="sn"></b><span id="sf"></span></div><p><span id="s0"></span> <mark id="sm"></mark></p></div>
-    </div>
-  </div>
-</section>
-
-<section class="undo">
-  <div class="wrap split">
-    <div><h2>Wrong drawer? Pull it back out</h2><p class="lead">Kendall only files into folders you've made. Every move can be undone, nothing gets overwritten, and when it isn't sure, it asks you.</p><button type="button" class="btn dark" id="undo">Undo</button><p class="state" id="ustate" role="status">roadmap.docx is in Finance</p></div>
-    <div class="big" id="big" aria-hidden="true"><div class="sheet"><b>Roadmap</b><u></u><u></u><u></u><u></u></div><div class="bfront"><b>Finance</b><i></i></div></div>
-  </div>
-</section>
-
-<section class="wrap draft" id="draft">
-  <div class="srcs" aria-hidden="true"><div>attention-survey.pdf</div><div>transformer-notes.md</div><div>reading-list.docx</div></div>
-  <div class="doc"><h3 id="dt">How attention changed sequence modelling</h3><p id="d1">Before attention, most models read text one step at a time and squeezed everything into a fixed-size state.</p><h4 id="dh">What attention does differently</h4><p id="d2">Each word can look directly at every other word, and weigh how much each one matters.</p></div>
-  <div class="txt"><h2>Hand over the pile, get a first draft</h2><p class="lead">Choose the files and say what you need. Ask for changes until it reads right, then export to PDF or Word.</p></div>
-</section>
-
-<section class="priv" id="privacy">
-  <div class="wrap">
-    <h2>You decide who reads your files</h2>
-    <p class="lead">Your files, search index and chats are stored on your Mac either way. What changes is where the AI runs.</p>
-    <div class="seg" role="group" aria-label="Where the AI runs"><button type="button" data-m="key" aria-pressed="true">Bring your own API key</button><button type="button" data-m="local" aria-pressed="false">Run it locally</button></div>
-    <div class="route" id="route" data-m="key">
-      <div class="node"><div class="mac"><svg class="logo" aria-hidden="true"><use href="#logo"/></svg></div>Your Mac</div>
-      <div class="wire"><span class="slip">excerpt</span></div>
-      <div class="node far"><svg viewBox="0 0 120 80" aria-hidden="true"><path d="M32 68a22 22 0 0 1-2-44 30 30 0 0 1 57-4 24 24 0 0 1 3 48z"/></svg>Your AI provider</div>
-    </div>
-    <ul id="facts" aria-live="polite"></ul>
-  </div>
-</section>
-
-<section class="wrap faq">
-  <h2>Before you download</h2>
-  <div>
-    <details open><summary>What do I need?</summary><p>A Mac with Apple silicon, and either your own API key or a local model running in Ollama.</p></details>
-    <details><summary>Is it free?</summary><p>Kendall is free. If you bring an API key, your provider's limits and prices apply. Running locally costs nothing.</p></details>
-    <details><summary>Which files can it read?</summary><p>PDF, Word, plain text, Markdown, PNG and JPEG. Anything else stays where you left it.</p></details>
-    <details><summary>Will macOS warn me?</summary><p>macOS may ask you to confirm an app from the internet. The release notes cover what to expect.</p></details>
-  </div>
-</section>
-</main>
-
-<footer>
-  <div class="wrap end">
-    <div><h2>Your Downloads folder called</h2><p>It would like some help.</p><a class="btn light" data-download href="https://github.com/moeezs/kendall/releases/latest">Download for Mac</a></div>
-    <div class="cab nap" aria-hidden="true"><span class="z">z</span><span class="z">z</span><span class="z">z</span><div class="top"></div><div class="face"><span class="eye"><i></i></span><span class="eye"><i></i></span><span class="mouth"></span></div><div class="drawers"><div class="dr"><div class="front"><i></i></div></div><div class="dr"><div class="front"><i></i></div></div></div></div>
-  </div>
-  <div class="wrap foot"><span>Kendall</span><a href="https://github.com/moeezs/kendall">Source code</a><a href="https://github.com/moeezs/kendall/releases">Releases</a><a href="https://github.com/moeezs/kendall/issues">Report a problem</a></div>
-</footer>
-<script src="js/helpers.js"></script>
-<script src="js/hero.js"></script>
-<script src="js/demos.js"></script>
-<script src="js/download.js"></script>
-</body>
+<html lang="en" class="scroll-smooth scheme-light motion-reduce:scroll-auto">
+  <head>
+    <meta charset="utf-8" />
+    <title>Kendall for Mac</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="A free Mac app that reads each file, moves it to the right folder, and answers questions about what you've saved." />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gabarito:wght@600;700;800&family=Hanken+Grotesk:wght@400;500;600;700&display=swap" />
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+  </head>
+  <body class="overflow-x-clip bg-page font-sans text-lg/[1.55] text-ink">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
 </html>

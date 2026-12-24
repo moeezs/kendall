@@ -2,14 +2,10 @@ import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { setSetting } from "../services/settings";
 import { ensureKendallDirs, getKendallHome } from "../lib/paths";
-import { registerKendallHome } from "../lib/native";
+import { allowKendallHome } from "../lib/native";
 import { AISetup } from "./ai-setup";
 
-interface OnboardingProps {
-  onComplete: () => void;
-}
-
-export function OnboardingWizard({ onComplete }: OnboardingProps) {
+export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
   const [step, setStep] = useState(1);
   const [home, setHome] = useState("");
   const [aiLabel, setAiLabel] = useState<string | null>(null);
@@ -20,7 +16,7 @@ export function OnboardingWizard({ onComplete }: OnboardingProps) {
     setLoading(true);
     setError(null);
     try {
-      await registerKendallHome(kendallHome);
+      await allowKendallHome(kendallHome);
       await setSetting("kendall_home", kendallHome);
       await ensureKendallDirs();
       setHome(kendallHome);
@@ -37,7 +33,7 @@ export function OnboardingWizard({ onComplete }: OnboardingProps) {
     try {
       await setSetting("onboarding_complete", "true");
       onComplete();
-    } catch (err) {
+    } catch {
       setError("Failed to save settings. Please try again.");
     } finally {
       setLoading(false);
@@ -58,7 +54,7 @@ export function OnboardingWizard({ onComplete }: OnboardingProps) {
           ))}
         </div>
 
-        {step === 1 && <Step1Welcome onNext={saveHome} loading={loading} error={error} />}
+        {step === 1 && <WelcomeStep onNext={saveHome} loading={loading} error={error} />}
 
         {step === 2 && (
           <div className="bg-[#202022] border border-[#474848]/20 rounded-xl p-8">
@@ -82,19 +78,19 @@ export function OnboardingWizard({ onComplete }: OnboardingProps) {
         )}
 
         {step === 3 && (
-          <StepDone home={home} aiLabel={aiLabel} onFinish={handleFinish} loading={loading} error={error} />
+          <DoneStep home={home} aiLabel={aiLabel} onFinish={handleFinish} loading={loading} error={error} />
         )}
       </div>
     </div>
   );
 }
 
-function Step1Welcome({
+function WelcomeStep({
   onNext,
   loading,
   error,
 }: {
-  onNext: (path: string) => Promise<void>;
+  onNext: (kendallHome: string) => void;
   loading: boolean;
   error: string | null;
 }) {
@@ -105,10 +101,7 @@ function Step1Welcome({
   }, []);
 
   async function pickFolder() {
-    const folder = await open({
-      directory: true,
-      title: "Choose Kendall Home Directory",
-    });
+    const folder = await open({ directory: true, title: "Choose Kendall Home Directory" });
     if (folder) setKendallHome(folder);
   }
 
@@ -116,10 +109,7 @@ function Step1Welcome({
     <div className="bg-[#202022] border border-[#474848]/20 rounded-xl p-8">
       <div className="flex items-center gap-3 mb-6">
         <div className="p-3 bg-[#adc6ff]/10 rounded-xl">
-          <span
-            className="material-symbols-outlined text-[#adc6ff] text-3xl"
-            style={{ fontVariationSettings: "'FILL' 1" }}
-          >
+          <span className="material-symbols-outlined text-[#adc6ff] text-3xl [font-variation-settings:'FILL'_1]">
             auto_mode
           </span>
         </div>
@@ -163,7 +153,7 @@ function Step1Welcome({
   );
 }
 
-function StepDone({
+function DoneStep({
   home,
   aiLabel,
   onFinish,
@@ -172,17 +162,19 @@ function StepDone({
 }: {
   home: string;
   aiLabel: string | null;
-  onFinish: () => Promise<void>;
+  onFinish: () => void;
   loading: boolean;
   error: string | null;
 }) {
+  const summary = [
+    { label: "Kendall Home", value: home },
+    { label: "AI", value: aiLabel ?? "Not set up. New files wait in Dump until you add it in Settings." },
+  ];
+
   return (
     <div className="bg-[#202022] border border-[#474848]/20 rounded-xl p-8 text-center">
       <div className="p-4 bg-green-500/10 rounded-full w-16 h-16 flex items-center justify-center mx-auto mb-4">
-        <span
-          className="material-symbols-outlined text-green-400 text-3xl"
-          style={{ fontVariationSettings: "'FILL' 1" }}
-        >
+        <span className="material-symbols-outlined text-green-400 text-3xl [font-variation-settings:'FILL'_1]">
           check_circle
         </span>
       </div>
@@ -191,21 +183,14 @@ function StepDone({
       <p className="text-sm text-[#acabab] mb-6">Here's your configuration:</p>
 
       <div className="space-y-2 text-left mb-6">
-        <div className="flex items-center gap-2 bg-[#18181b] rounded-lg px-4 py-2.5">
-          <span className="material-symbols-outlined text-green-400 text-sm">check_circle</span>
-          <span className="text-sm text-[#e7e5e5]">
-            Kendall Home: <span className="text-[#acabab]">{home}</span>
-          </span>
-        </div>
-        <div className="flex items-center gap-2 bg-[#18181b] rounded-lg px-4 py-2.5">
-          <span className="material-symbols-outlined text-green-400 text-sm">check_circle</span>
-          <span className="text-sm text-[#e7e5e5]">
-            AI:{" "}
-            <span className="text-[#acabab]">
-              {aiLabel ?? "Not set up. New files wait in Dump until you add it in Settings."}
+        {summary.map(({ label, value }) => (
+          <div key={label} className="flex items-center gap-2 bg-[#18181b] rounded-lg px-4 py-2.5">
+            <span className="material-symbols-outlined text-green-400 text-sm">check_circle</span>
+            <span className="text-sm text-[#e7e5e5]">
+              {label}: <span className="text-[#acabab]">{value}</span>
             </span>
-          </span>
-        </div>
+          </div>
+        ))}
       </div>
 
       {error && <p className="text-xs text-red-400 bg-red-500/10 px-3 py-2 rounded-lg mb-4">{error}</p>}

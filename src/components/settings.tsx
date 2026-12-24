@@ -10,7 +10,7 @@ const JOBS: { id: Job; label: string }[] = [
 ];
 
 export function SettingsSection() {
-  const [provider, setProvider] = useState<Provider | undefined>();
+  const [provider, setProvider] = useState<Provider>();
   const [models, setModels] = useState<string[]>([]);
   const [chosen, setChosen] = useState<Partial<Record<Job, string>>>({});
   const [error, setError] = useState<string | null>(null);
@@ -42,7 +42,7 @@ export function SettingsSection() {
       setChosen((prev) => ({ ...prev, [job]: model }));
       setError(null);
     } catch (err) {
-      setError(describeError(err, "Couldn't save this."));
+      setError(describeError(err));
     }
   }
 
@@ -67,7 +67,7 @@ export function SettingsSection() {
             <div className="border border-white/10 rounded-xl divide-y divide-white/10">
               {JOBS.map(({ id, label }) => {
                 const model = chosen[id] ?? "";
-                const missing = models.length > 0 && model !== "" && !models.includes(model);
+                const unavailable = models.length > 0 && model !== "";
                 return (
                   <div key={id} className="flex items-center gap-4 px-4 py-3">
                     <label htmlFor={`model-${id}`} className="text-sm text-gray-300 w-24 shrink-0">
@@ -80,7 +80,7 @@ export function SettingsSection() {
                       className="flex-1 min-w-0 bg-white/5 border border-white/10 rounded px-2 py-1.5 text-sm text-white cursor-pointer"
                     >
                       {!models.includes(model) && (
-                        <option value={model}>{missing ? `${model} (not available)` : model}</option>
+                        <option value={model}>{unavailable ? `${model} (not available)` : model}</option>
                       )}
                       {models.map((m) => (
                         <option key={m} value={m}>

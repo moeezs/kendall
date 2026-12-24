@@ -1,16 +1,9 @@
-import { pipeline, FeatureExtractionPipeline } from "@huggingface/transformers";
+import { pipeline, type FeatureExtractionPipeline } from "@huggingface/transformers";
 
-let instance: FeatureExtractionPipeline | null = null;
+let model: FeatureExtractionPipeline | undefined;
 
-export const getEmbeddingModel = async () => {
-  if (!instance) {
-    instance = await pipeline("feature-extraction", "Xenova/all-MiniLM-L6-v2");
-  }
-  return instance;
-};
-
-export const generateEmbedding = async (text: string) => {
-  const model = await getEmbeddingModel();
+export async function generateEmbedding(text: string): Promise<number[]> {
+  model ??= await pipeline("feature-extraction", "Xenova/all-MiniLM-L6-v2");
   const output = await model(text, { pooling: "mean", normalize: true });
   return Array.from(output.data as Float32Array);
-};
+}

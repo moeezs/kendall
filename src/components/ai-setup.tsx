@@ -11,12 +11,9 @@ import {
   type ProviderConfig,
 } from "../services/llm";
 
-const DEFAULT_CONFIG = (provider: Provider): ProviderConfig =>
-  Object.fromEntries(provider.fields.map((f) => [f.key, f.defaultValue ?? ""]));
-
-export function AISetup({ onConnected }: { onConnected?: (provider: Provider) => void }) {
-  const [selected, setSelected] = useState<Provider>(PROVIDERS[0]);
-  const [config, setConfig] = useState<ProviderConfig>(DEFAULT_CONFIG(PROVIDERS[0]));
+export function AISetup({ onConnected }: { onConnected: (provider: Provider) => void }) {
+  const [selected, setSelected] = useState(PROVIDERS[0]);
+  const [config, setConfig] = useState<ProviderConfig>({});
   const [checking, setChecking] = useState(false);
   const [status, setStatus] = useState<{ ok: boolean; message: string } | null>(null);
 
@@ -40,7 +37,7 @@ export function AISetup({ onConnected }: { onConnected?: (provider: Provider) =>
       await saveConfig(selected, config);
       await saveProvider(selected);
       setStatus({ ok: true, message: `Connected. Kendall is using ${selected.label}.` });
-      onConnected?.(selected);
+      onConnected(selected);
     } catch (err) {
       setStatus({ ok: false, message: describeError(err) });
     } finally {

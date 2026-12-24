@@ -1,6 +1,6 @@
 # Kendall
 
-A local-first personal AI OS. Drop files into a folder and they get automatically sorted. Ask questions across all your documents. Build projects and generate polished docs from your research. Control everything from your desktop — or from Telegram, on the go.
+A local-first personal AI OS. Drop files into a folder and they get automatically sorted. Ask questions across all your documents. Build projects and generate polished docs from your research.
 
 Built with Tauri, React, TypeScript, and Rust. Runs entirely on macOS.
 
@@ -13,11 +13,10 @@ Built with Tauri, React, TypeScript, and Rust. Runs entirely on macOS.
 - [How It Works](#how-it-works)
 - [Setup](#setup)
   - [Desktop App](#desktop-app)
-  - [Telegram Bot](#telegram-bot)
 - [Auto-Sort (Dump Folder)](#auto-sort-dump-folder)
 - [Chat — Ask Your Files](#chat--ask-your-files)
 - [Work — Projects & Document Generation](#work--projects--document-generation)
-- [Telegram Bot](#telegram-bot-1)
+- [Telegram Bot](#telegram-bot)
 - [Settings — AI Providers & Models](#settings--ai-providers--models)
 - [Database (DB Tab)](#database-db-tab)
 - [Supported File Types](#supported-file-types)
@@ -69,7 +68,6 @@ Sorts files into the right folders automatically, then asks the Chat tab when an
 2. **All indexed files** live in a local SQLite database with their content and vector embeddings, ready to be searched.
 3. **Chat** uses cosine similarity over those embeddings to find relevant documents, then passes context to the AI to synthesise an answer.
 4. **Work** lets you cherry-pick files into a project and generate a polished document from them.
-5. **Telegram Bot** connects to the same database as the desktop app — projects, files, chats, and settings stay in sync.
 
 ---
 
@@ -106,11 +104,14 @@ npm run tauri dev
 npm run tauri build
 ```
 
+The landing page is a separate small site in `landing/`:
+
+```bash
+npm run landing        # preview at http://localhost:1430
+npm run landing:build  # builds landing/dist
+```
+
 > **Note:** The `.env` file is no longer required — all settings are configured through the onboarding wizard or the Settings tab in the app.
-
-### Telegram Bot
-
-The bot is hidden while its setup is rebuilt. See [server/](server/README.md) for the current code.
 
 ---
 
@@ -177,7 +178,7 @@ Once a document is generated, ask for changes:
 
 ### Export
 
-- **PDF** — exported and saved to the project folder (or sent as a file via Telegram).
+- **PDF** — exported and saved to the project folder.
 - **DOCX** — proper Word document with headings and formatting.
 
 ---
@@ -235,7 +236,6 @@ The **DB** tab shows every file Kendall has indexed — path, filename, and when
 | DOCX parsing    | `mammoth`                                                                   |
 | OCR             | `tesseract.js`                                                              |
 | Document export | `jsPDF`, `docx`                                                             |
-| Telegram bot    | `telegraf`, Node.js, long polling                                           |
 | File watching   | `@tauri-apps/plugin-fs` `watch()`                                           |
 
 ---

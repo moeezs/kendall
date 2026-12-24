@@ -1,6 +1,5 @@
-import { clsx, type ClassValue } from "clsx";
-import { twMerge } from "tailwind-merge";
-
-export function cn(...inputs: ClassValue[]) {
-  return twMerge(clsx(inputs));
+export function fileIcon(filename: string): string {
+  if (filename.endsWith(".pdf")) return "description";
+  if (/\.(png|jpg|jpeg)$/i.test(filename)) return "image";
+  return "article";
 }

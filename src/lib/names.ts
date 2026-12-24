@@ -15,8 +15,5 @@ export const RESERVED_FOLDERS = ["Dump", "Projects", "Kendall"];
 export function pickFolder(suggested: unknown, folders: string[]): string {
   if (typeof suggested !== "string") return "Misc";
   const key = suggested.trim().normalize("NFC").toLowerCase();
-  const match = folders.find(
-    (folder) => !RESERVED_FOLDERS.includes(folder) && folder.normalize("NFC").toLowerCase() === key,
-  );
-  return match ?? "Misc";
+  return folders.find((folder) => folder.normalize("NFC").toLowerCase() === key) ?? "Misc";
 }

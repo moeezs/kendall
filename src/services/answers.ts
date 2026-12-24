@@ -1,14 +1,20 @@
-import { buildHistory, type HistoryMessage } from "../lib/chatHistory";
 import { getAllFiles, type IndexedFile } from "./database";
 import { chat, type Message } from "./llm";
 import { searchFiles } from "./search";
 
 const MAX_SOURCES = 3;
 const MAX_EXCERPT = 1500;
+const MAX_HISTORY = 10;
 
-const systemPrompt = (
-  fileCount: number,
-) => `You are Kendall, a concise and friendly personal assistant with access to ${fileCount} indexed local files from the user's system.
+export interface ChatMessage {
+  role: "user" | "ai";
+  content: string;
+  sources?: string[];
+  isError?: boolean;
+}
+
+const systemPrompt = (fileCount: number) =>
+  `You are Kendall, a concise and friendly personal assistant with access to ${fileCount} indexed local files from the user's system.
 
 Rules:
 - Be brief and conversational. Avoid long essays or bullet-point dumps.
@@ -25,42 +31,29 @@ function buildQuestion(question: string, files: IndexedFile[]): string {
   return `Context from my files:\n${excerpts}\n\nQuestion: ${question}`;
 }
 
-function toMessage({ role, content }: HistoryMessage): Message {
+function toMessage({ role, content }: ChatMessage): Message {
   return { role: role === "user" ? "user" : "assistant", content: content.slice(0, MAX_EXCERPT) };
 }
 
-/** Separates the answer from the USED_SOURCES line that the prompt asks for. */
-function splitSources(text: string): { answer: string; sources: string[] } {
-  const match = text.match(/USED_SOURCES:\s*(.+)/i);
-  if (!match) return { answer: text, sources: [] };
-
-  const list = match[1].trim();
-  const sources =
-    list.toUpperCase() === "NONE"
-      ? []
-      : list
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean);
-  return { answer: text.replace(/\n?USED_SOURCES:\s*.+/i, "").trim(), sources };
-}
-
-export async function askFiles(question: string, history: HistoryMessage[] = []) {
+export async function askFiles(question: string, history: ChatMessage[] = []) {
   const files = await searchFiles(question, MAX_SOURCES);
   const { length: fileCount } = await getAllFiles();
+
+  const recentMessages = history.filter((message) => !message.isError).slice(-MAX_HISTORY);
 
   const { text } = await chat("chat", {
     messages: [
       { role: "system", content: systemPrompt(fileCount) },
-      ...buildHistory(history).map(toMessage),
+      ...recentMessages.map(toMessage),
       { role: "user", content: buildQuestion(question, files) },
     ],
     maxTokens: 1500,
   });
 
-  const { answer, sources } = splitSources(text);
-  const citedFiles = files.filter((file) =>
-    sources.some((source) => file.filename.includes(source) || source.includes(file.filename)),
-  );
-  return { answer, sourcePaths: citedFiles.map((file) => file.path) };
+  const sourcesLine = /\n?USED_SOURCES:(.*)/i;
+  const cited = text.match(sourcesLine)?.[1] ?? "";
+  return {
+    answer: text.replace(sourcesLine, "").trim(),
+    sourcePaths: files.filter((file) => cited.includes(file.filename)).map((file) => file.path),
+  };
 }

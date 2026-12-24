@@ -18,7 +18,7 @@ export async function getDumpPath(): Promise<string> {
 
 /** Must run before the app touches any file, because it is what grants access to the home folder. */
 export async function ensureKendallDirs(): Promise<void> {
-  await allowKendallHome();
+  await allowKendallHome(await getSetting("kendall_home"));
   const dump = await getDumpPath();
   if (!(await exists(dump))) await mkdir(dump);
 }

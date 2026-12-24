@@ -1,23 +1,16 @@
 @import "tailwindcss";
+@source not "../landing";
 
-:root {
-  font-family: Inter, Avenir, Helvetica, Arial, sans-serif;
-  font-size: 16px;
-  line-height: 24px;
-  font-weight: 400;
-
-  color: #e7e5e5;
-  background-color: #18181b;
-
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  -webkit-text-size-adjust: 100%;
+@theme {
+  --default-font-family: Inter, Avenir, Helvetica, Arial, sans-serif;
 }
 
-/* Unlayered on purpose: it has to win over Tailwind's outline-none utilities. */
-:focus-visible {
-  outline: 2px solid #adc6ff;
-  outline-offset: 2px;
+@layer base {
+  html {
+    @apply bg-[#18181b] text-base/6 text-[#e7e5e5] antialiased [font-synthesis:none] [text-rendering:optimizeLegibility];
+  }
+
+  :focus-visible {
+    @apply outline-2! outline-offset-2! outline-[#adc6ff]! outline-solid!;
+  }
 }

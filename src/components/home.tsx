@@ -2,14 +2,28 @@ import { useState } from "react";
 import { mkdir } from "@tauri-apps/plugin-fs";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { SystemLog, WatchStatus } from "../hooks/useFileSorting";
-import { getDumpPath, kendallPath } from "../lib/paths";
+import { kendallPath } from "../lib/paths";
 import { nameProblem, RESERVED_FOLDERS } from "../lib/names";
 import { describeFileError } from "../lib/errors";
+
+const STATUS_LABELS: Record<WatchStatus, { card: string; log: string }> = {
+  starting: { card: "Starting Auto-Sort", log: "Starting" },
+  active: { card: "Auto-Sorting Active", log: "Live Agent Active" },
+  failed: { card: "Auto-Sorting Off", log: "Not Watching" },
+};
+
+async function openFolder(name: string) {
+  try {
+    await revealItemInDir(await kendallPath(name));
+  } catch (err) {
+    console.error(err);
+  }
+}
 
 interface HomeProps {
   watchStatus: WatchStatus;
   activeFolders: string[];
-  setActiveFolders?: React.Dispatch<React.SetStateAction<string[]>>;
+  setActiveFolders: React.Dispatch<React.SetStateAction<string[]>>;
   logs: SystemLog[];
   setLogs: React.Dispatch<React.SetStateAction<SystemLog[]>>;
 }
@@ -18,46 +32,23 @@ export function HomeSection({ watchStatus, activeFolders, setActiveFolders, logs
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
 
-  const handleOpenDump = async () => {
-    try {
-      const dumpPath = await getDumpPath();
-      await revealItemInDir(dumpPath);
-    } catch (err) {
-      console.error(err);
-    }
-  };
+  function closeModal() {
+    setIsModalOpen(false);
+    setNewFolderName("");
+  }
 
-  const handleOpenFolder = async (folderName: string) => {
-    try {
-      const path = await kendallPath(folderName);
-      await revealItemInDir(path);
-    } catch (err) {
-      console.error(err);
-    }
-  };
-
-  const createFolder = async () => {
+  async function createFolder() {
     const folderName = newFolderName.trim();
-    if (!folderName) {
-      setIsModalOpen(false);
-      return;
-    }
+    if (!folderName) return closeModal();
+
     const isReserved = RESERVED_FOLDERS.some((f) => f.toLowerCase() === folderName.toLowerCase());
     const problem =
       nameProblem(folderName) ?? (isReserved ? `"${folderName}" is used by Kendall. Choose another name.` : null);
-    if (problem) {
-      alert(problem);
-      return;
-    }
+    if (problem) return alert(problem);
 
     try {
-      const newFolderPath = await kendallPath(folderName);
-      await mkdir(newFolderPath);
-
-      if (setActiveFolders) {
-        setActiveFolders((prev) => [...prev, folderName]);
-      }
-
+      await mkdir(await kendallPath(folderName));
+      setActiveFolders((prev) => [...prev, folderName]);
       setLogs((prev) => [
         {
           action: `Created new folder: ${folderName}`,
@@ -72,10 +63,9 @@ export function HomeSection({ watchStatus, activeFolders, setActiveFolders, logs
       console.error(err);
       alert(`Couldn't create the folder. It might already exist. ${describeFileError(err)}`);
     } finally {
-      setIsModalOpen(false);
-      setNewFolderName("");
+      closeModal();
     }
-  };
+  }
 
   return (
     <main className="w-full flex-1 overflow-y-auto pb-12">
@@ -83,26 +73,19 @@ export function HomeSection({ watchStatus, activeFolders, setActiveFolders, logs
         <div className="group relative col-span-1 md:col-span-2 row-span-2 bg-[#202022] rounded-xl p-8 hover:bg-[#28282a] transition-colors border border-transparent hover:border-[#474848]/10 overflow-hidden">
           <div className="flex justify-between items-start mb-16">
             <div className="p-4 bg-[#adc6ff]/10 rounded-xl z-10">
-              <span
-                className="material-symbols-outlined text-[#adc6ff] text-4xl"
-                style={{ fontVariationSettings: "'FILL' 1" }}
-              >
+              <span className="material-symbols-outlined text-[#adc6ff] text-4xl [font-variation-settings:'FILL'_1]">
                 auto_mode
               </span>
             </div>
             <span className="bg-[#adc6ff]/10 text-[#adc6ff] text-[10px] font-bold px-2 py-1 rounded tracking-widest uppercase z-10">
-              {
-                { starting: "Starting Auto-Sort", active: "Auto-Sorting Active", failed: "Auto-Sorting Off" }[
-                  watchStatus
-                ]
-              }
+              {STATUS_LABELS[watchStatus].card}
             </span>
           </div>
           <div className="z-10 relative">
             <h3 className="text-2xl font-bold tracking-tight text-[#e7e5e5] mb-2">Dump (Auto-Sort)</h3>
             <div className="flex items-center gap-4 mt-6">
               <button
-                onClick={handleOpenDump}
+                onClick={() => openFolder("Dump")}
                 className="bg-[#adc6ff] text-[#003d87] text-xs font-bold px-4 py-2 rounded-full hover:bg-[#97b9ff] transition-colors cursor-pointer"
               >
                 Open Location
@@ -118,17 +101,13 @@ export function HomeSection({ watchStatus, activeFolders, setActiveFolders, logs
         {activeFolders.map((folderName) => (
           <div
             key={folderName}
-            onClick={() => handleOpenFolder(folderName)}
+            onClick={() => openFolder(folderName)}
             className="bg-[#202022] cursor-pointer rounded-xl p-6 flex flex-col justify-between hover:bg-[#28282a] transition-all border border-transparent hover:border-[#474848]/10 group"
           >
-            <div className="flex justify-between items-start">
-              <span className="material-symbols-outlined text-[#acabab] group-hover:text-[#adc6ff] transition-colors text-2xl">
-                folder
-              </span>
-            </div>
-            <div className="mt-8">
-              <h4 className="font-bold text-[#e7e5e5] wrap-break-word">{folderName}</h4>
-            </div>
+            <span className="material-symbols-outlined self-start text-[#acabab] group-hover:text-[#adc6ff] transition-colors text-2xl">
+              folder
+            </span>
+            <h4 className="mt-8 font-bold text-[#e7e5e5] wrap-break-word">{folderName}</h4>
           </div>
         ))}
 
@@ -147,7 +126,7 @@ export function HomeSection({ watchStatus, activeFolders, setActiveFolders, logs
         <div className="flex items-center justify-between mb-6">
           <h2 className="text-lg font-bold tracking-tight text-[#e7e5e5]">System Watch Log</h2>
           <span className="text-[10px] font-bold text-[#adc6ff] tracking-widest uppercase bg-[#adc6ff]/10 px-2 py-0.5 rounded">
-            {{ starting: "Starting", active: "Live Agent Active", failed: "Not Watching" }[watchStatus]}
+            {STATUS_LABELS[watchStatus].log}
           </span>
         </div>
         <div className="bg-[#202022] rounded-xl overflow-hidden border border-[#474848]/20 h-[25vh] overflow-y-auto">
@@ -190,10 +169,7 @@ export function HomeSection({ watchStatus, activeFolders, setActiveFolders, logs
             />
             <div className="flex items-center justify-end gap-3">
               <button
-                onClick={() => {
-                  setIsModalOpen(false);
-                  setNewFolderName("");
-                }}
+                onClick={closeModal}
                 className="px-4 py-2 text-sm font-semibold text-[#acabab] hover:text-[#e7e5e5] transition-colors cursor-pointer"
               >
                 Cancel

@@ -1,12 +1,12 @@
 import { requestJson } from "../http";
-import { LLMError, type Provider, type ProviderConfig } from "../types";
+import type { Provider, ProviderConfig } from "../types";
 
 const BASE_URL = "https://api.groq.com/openai/v1";
 const NOT_CHAT_MODELS = /whisper|tts|orpheus|guard|safeguard|compound/i;
 
 function connection(config: ProviderConfig) {
   const key = config.api_key?.trim();
-  if (!key) throw new LLMError("not_set_up", "Add your Groq API key in Settings.");
+  if (!key) throw new Error("Add your Groq API key in Settings.");
   return {
     service: "Groq",
     headers: { Authorization: `Bearer ${key}` },

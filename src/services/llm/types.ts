@@ -17,24 +17,18 @@ export interface ChatResult {
   truncated: boolean;
 }
 
-export type LLMErrorKind =
-  "not_set_up" | "bad_key" | "rate_limited" | "too_long" | "model_missing" | "unreachable" | "other";
-
-/** Every AI problem arrives as this error. `message` is ready to show to the user. */
-export class LLMError extends Error {
-  readonly kind: LLMErrorKind;
-  readonly retryAfterMs?: number;
-
-  constructor(kind: LLMErrorKind, message: string, retryAfterMs?: number) {
+/** Any other AI problem is a plain Error. The message of both is shown to the user. */
+export class RateLimitError extends Error {
+  constructor(
+    message: string,
+    readonly waitMs?: number,
+  ) {
     super(message);
-    this.name = "LLMError";
-    this.kind = kind;
-    this.retryAfterMs = retryAfterMs;
   }
 }
 
 /** An input shown in Settings, such as an API key. */
-export interface ProviderField {
+interface ProviderField {
   key: string;
   label: string;
   secret?: boolean;
@@ -59,7 +53,7 @@ export interface Provider {
   defaultModels: Record<Job, string>;
   /** Question and answer together. */
   maxRequestTokens: number;
-  /** Throws an LLMError if the service can't be used. */
+  /** Throws if the service can't be used. */
   check(config: ProviderConfig): Promise<void>;
   listModels(config: ProviderConfig): Promise<string[]>;
   chat(request: ChatRequest, model: string, config: ProviderConfig): Promise<ChatResult>;

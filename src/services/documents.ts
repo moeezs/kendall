@@ -1,5 +1,5 @@
 import { describeError } from "../lib/errors";
-import { chat, estimateTokens, LLMError, maxRequestTokens, parseJsonObject } from "./llm";
+import { chat, estimateTokens, maxRequestTokens, parseJsonObject } from "./llm";
 import { searchFiles } from "./search";
 
 export interface AgentStep {
@@ -8,7 +8,7 @@ export interface AgentStep {
   detail?: string;
 }
 
-export interface SourceFile {
+interface SourceFile {
   filename: string;
   content: string;
 }
@@ -77,25 +77,12 @@ function formatFiles(files: SourceFile[], maxLength: number): string {
   return files.map((file) => `[${file.filename}]\n${file.content.slice(0, maxLength)}`).join("\n\n---\n\n");
 }
 
-const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
-
 async function findRelatedFiles(prompt: string, linkedFiles: SourceFile[]): Promise<SourceFile[]> {
   const found = await searchFiles(prompt, 5);
   return found
     .filter((file) => !linkedFiles.some((linked) => linked.filename === file.filename))
     .slice(0, 3)
     .map((file) => ({ filename: file.filename, content: file.content ?? "" }));
-}
-
-function fallbackOutline(prompt: string, projectName: string): Outline {
-  return {
-    title: projectName,
-    sections: [
-      { heading: "Overview", brief: "High-level overview addressing the request." },
-      { heading: "Details", brief: `Detailed response to: ${prompt}` },
-      { heading: "Conclusion", brief: "Summary and closing remarks." },
-    ],
-  };
 }
 
 async function planDocument(prompt: string, projectName: string, files: SourceFile[]): Promise<Outline> {
@@ -108,19 +95,12 @@ ${fileList || "(no project files linked)"}
 
 Create a document outline that best addresses the user's request.`;
 
-  try {
-    const { text } = await askWriter(PLANNER, request, 1200, true);
-    const outline = parseJsonObject(text) as unknown as Outline;
-    if (!outline.title || !Array.isArray(outline.sections) || outline.sections.length === 0) {
-      throw new Error("The outline is incomplete.");
-    }
-    return outline;
-  } catch (err) {
-    const aiUnavailable = err instanceof LLMError && err.kind !== "other";
-    if (aiUnavailable) throw err;
-    console.error("Using a basic outline instead:", err);
-    return fallbackOutline(prompt, projectName);
+  const { text } = await askWriter(PLANNER, request, 1200, true);
+  const outline = parseJsonObject<Outline>(text);
+  if (!outline.title || !Array.isArray(outline.sections) || outline.sections.length === 0) {
+    throw new Error("The AI couldn't plan this document. Try again.");
   }
+  return outline;
 }
 
 async function writeSection(outline: Outline, section: Section, written: string[], sources: string): Promise<string> {
@@ -171,11 +151,8 @@ export async function generateDocument(
 ): Promise<string> {
   onStep({ phase: "researching", message: "Analyzing project files and searching for relevant context..." });
   const relatedFiles = await findRelatedFiles(prompt, files);
-  const sources = [formatFiles(files, 4000), formatFiles(relatedFiles, 2000)].join(
-    relatedFiles.length > 0 ? "\n\n---\n\n" : "",
-  );
-  const related = relatedFiles.length > 0 ? ` + ${plural(relatedFiles.length, "related indexed file")}` : "";
-  onStep({ phase: "researching", message: `Found ${plural(files.length, "project file")}${related}.` });
+  const sources = [formatFiles(files, 4000), formatFiles(relatedFiles, 2000)].filter(Boolean).join("\n\n---\n\n");
+  onStep({ phase: "researching", message: `Source files found: ${files.length + relatedFiles.length}.` });
 
   onStep({ phase: "planning", message: "Creating document outline..." });
   const outline = await planDocument(prompt, projectName, files);
@@ -210,7 +187,6 @@ export async function reviseDocument(
   files: SourceFile[],
   onStep: OnStep,
 ): Promise<string> {
-  onStep({ phase: "researching", message: "Analyzing revision instructions and existing document..." });
   onStep({ phase: "refining", message: "Applying targeted revisions to document..." });
 
   const buildRequest = (sources: string) => `Project: ${projectName}
@@ -229,13 +205,13 @@ Apply the revision instructions above. Change only what is specified — preserv
   const requestTokens = estimateTokens(REVISER + buildRequest(""));
   const sourceTokens = (await maxRequestTokens()) - answerTokens - requestTokens;
   if (sourceTokens < 0) {
-    throw new LLMError("too_long", "This document is too long to change in one go. Try a model with a higher limit.");
+    throw new Error("This document is too long to change in one go. Try a model with a higher limit.");
   }
   const sources = formatFiles(files, 3000).slice(0, Math.min(6000, sourceTokens * 3));
 
   const revised = await askWriter(REVISER, buildRequest(sources), answerTokens);
   if (revised.truncated) {
-    throw new LLMError("too_long", "The revised document was cut off, so your document was left as it was.");
+    throw new Error("The revised document was cut off, so your document was left as it was.");
   }
 
   onStep({ phase: "done", message: "Revision complete." });

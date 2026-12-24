@@ -9,19 +9,18 @@ import { SettingsSection } from "@/components/settings";
 import { NavBar } from "@/components/ui/navbar";
 import { WorkSection } from "@/components/work";
 import { useFileSorting } from "./hooks/useFileSorting";
-import { getSetting, initSettings } from "./services/settings";
+import { getSetting } from "./services/settings";
 
 const NAV_ITEMS = [
-  { name: "Home", url: "#", icon: Home },
-  { name: "Chat", url: "#", icon: MessageCircle },
-  { name: "Work", url: "#", icon: Briefcase },
-  { name: "DB", url: "#", icon: Database },
-  { name: "Settings", url: "#", icon: Settings },
+  { name: "Home", icon: Home },
+  { name: "Chat", icon: MessageCircle },
+  { name: "Work", icon: Briefcase },
+  { name: "DB", icon: Database },
+  { name: "Settings", icon: Settings },
 ];
 
 async function isOnboardingComplete(): Promise<boolean> {
   try {
-    await initSettings();
     return (await getSetting("onboarding_complete")) === "true";
   } catch (err) {
     console.error("Failed to check onboarding state:", err);

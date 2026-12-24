@@ -1,12 +1,13 @@
 import { getSetting, setSetting } from "../settings";
-import { findProvider } from "./registry";
+import { PROVIDERS } from "./registry";
 import type { Job, Provider, ProviderConfig } from "./types";
 
 const fieldKey = (provider: Provider, field: string) => `llm.${provider.id}.${field}`;
 const modelKey = (provider: Provider, job: Job) => `llm.${provider.id}.model.${job}`;
 
 export async function getProvider(): Promise<Provider | undefined> {
-  return findProvider(await getSetting("llm.provider"));
+  const id = await getSetting("llm.provider");
+  return PROVIDERS.find((provider) => provider.id === id);
 }
 
 export async function getConfig(provider: Provider): Promise<ProviderConfig> {

@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { chat } = vi.hoisted(() => ({ chat: vi.fn() }));
 vi.mock("./llm", async () => ({
-  ...(await vi.importActual<typeof import("./llm/types")>("./llm/types")),
   ...(await vi.importActual<typeof import("./llm/client")>("./llm/client")),
   chat,
   maxRequestTokens: async () => 7500,
@@ -16,7 +15,6 @@ vi.mock("./database", () => ({
   ],
 }));
 
-import { LLMError } from "./llm/types";
 import { askFiles } from "./answers";
 import { categorizeFiles } from "./categorize";
 import { generateDocument, reviseDocument } from "./documents";
@@ -36,7 +34,7 @@ describe("categorizeFiles", () => {
   it("throws on an unreadable answer or a failed request", async () => {
     chat.mockResolvedValue(answer("Sorry, I can't."));
     await expect(categorizeFiles(files, [])).rejects.toThrow("couldn't be understood");
-    chat.mockRejectedValue(new LLMError("unreachable", "offline"));
+    chat.mockRejectedValue(new Error("offline"));
     await expect(categorizeFiles(files, [])).rejects.toThrow("offline");
   });
 });
@@ -55,7 +53,7 @@ describe("documents", () => {
   const outline = JSON.stringify({ title: "T", sections: [{ heading: "A", brief: "a" }] });
 
   it("stops when AI isn't set up instead of writing an empty document", async () => {
-    chat.mockRejectedValue(new LLMError("not_set_up", "Set up AI"));
+    chat.mockRejectedValue(new Error("Set up AI"));
     await expect(generateDocument("x", "p", [], () => {})).rejects.toThrow("Set up AI");
   });
 
