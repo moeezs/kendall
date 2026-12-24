@@ -11,27 +11,62 @@ permissions:
 jobs:
   build-macos:
     runs-on: macos-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
         with:
           node-version: "22"
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Build Tauri app
-        run: npm run tauri build
-
-      - name: Upload DMG
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            src-tauri/target/release/bundle/dmg/*.dmg
+          cache: npm
+      - name: Check that the tag matches the app version
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          package=$(node -p 'require("./package.json").version')
+          tauri=$(node -p 'require("./src-tauri/tauri.conf.json").version')
+          cargo=$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml)
+          for version in "$package" "$tauri" "$cargo"; do
+            if [ "v$version" != "$TAG" ]; then
+              echo "::error::Tag $TAG doesn't match: package.json $package, tauri.conf.json $tauri, Cargo.toml $cargo"
+              exit 1
+            fi
+          done
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - run: cargo test --locked
+        working-directory: src-tauri
+      - name: Build the DMG
+        env:
+          # Without this Tauri skips the DMG window layout on CI.
+          TAURI_BUNDLER_DMG_IGNORE_CI: "true"
+        run: npx tauri build --target aarch64-apple-darwin --bundles dmg
+      - name: Check the DMG and rename it
+        run: |
+          mv src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg Kendall-macos-arm64.dmg
+          hdiutil attach Kendall-macos-arm64.dmg -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg"
+          codesign --verify --deep --strict "$RUNNER_TEMP/dmg/Kendall.app"
+          # Holds the window layout.
+          test -f "$RUNNER_TEMP/dmg/.DS_Store"
+      - name: Create a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cat > notes.md <<'NOTES'
+          ## How to open it
+
+          Needs a Mac with Apple silicon and macOS 13.3 or later.
+
+          1. Open the downloaded file and drag Kendall into Applications.
+          2. Open Kendall from Applications. macOS says it can't check the app, because Kendall isn't registered with Apple. Click Done.
+          3. Open System Settings > Privacy & Security, scroll down and click Open Anyway, then confirm with your Mac password. The button stays for about an hour after step 2.
+
+          You do this once for each version.
+          NOTES
+          gh release create "$TAG" Kendall-macos-arm64.dmg --draft --verify-tag --title "Kendall ${TAG#v}" --notes-file notes.md --generate-notes

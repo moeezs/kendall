@@ -76,11 +76,13 @@ Sorts files into the right folders automatically, then asks in the chat when an 
 
 ### Latest Release
 
-Download the latest `.dmg` from the [Releases page](https://github.com/moeezs/kendall/releases).
+Download `Kendall-macos-arm64.dmg` from the [Releases page](https://github.com/moeezs/kendall/releases). It needs a Mac with Apple silicon and macOS 13.3 or later.
 
-1. Download the `.dmg` file
-2. Open it and drag **Kendall** to your **Applications** folder
-3. Launch Kendall from Applications
+1. Open the downloaded file and drag **Kendall** into **Applications**.
+2. Open Kendall from Applications. macOS says it can't check the app, because Kendall isn't registered with Apple. Click **Done**.
+3. Open **System Settings > Privacy & Security**, scroll down and click **Open Anyway**, then confirm with your Mac password. The button stays for about an hour after step 2.
+
+You do this once for each version.
 
 On first launch, the **onboarding wizard** will guide you through:
 
