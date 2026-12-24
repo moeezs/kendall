@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
-import { createSorter, type FileState, type SortEvent, type SorterDeps } from "./sorter";
+import type { Answer } from "./categorize";
+import { RateLimitError } from "./llm/types";
+import { createSorter, type FileState, type SorterDeps, type SorterView, type UndoneFile } from "./sorter";
+
+const to = (folder: string, sure = true): Answer => ({ folder, sure, kind: "Note", reason: sure ? "" : "Two fit" });
 
 function setup(names: string[]) {
   const dump = new Map<string, FileState>();
@@ -7,7 +11,8 @@ function setup(names: string[]) {
     dump.set(`/k/Dump/${name}`, { size: 10, mtime: 1, isDirectory: false, ...state });
   names.forEach((n) => put(n));
 
-  const events: SortEvent[] = [];
+  let view: SorterView = { needsChoice: [], inProgress: [], waiting: [], failed: [], unindexed: [] };
+  const undone: UndoneFile[] = [];
   const deps = {
     listDump: vi.fn(async () => [...dump.keys()]),
     listFolders: vi.fn(async () => ["Work", "Dump", "Projects"]),
@@ -15,18 +20,24 @@ function setup(names: string[]) {
       const state = dump.get(path);
       return state ? { ...state } : null;
     }),
-    readText: vi.fn(async (path: string) => `text of ${path}`),
-    classify: vi.fn<SorterDeps["classify"]>(async (files) => files.map(() => "Work")),
+    read: vi.fn<SorterDeps["read"]>(async (path) => [`text of ${path}`]),
+    canSort: vi.fn(async () => true),
+    alwaysAsk: vi.fn(async () => false),
+    classify: vi.fn<SorterDeps["classify"]>(async (files) => files.map(() => to("Work"))),
     move: vi.fn(async (path: string, folder: string) => {
       dump.delete(path);
       return `/k/${folder}/${path.split("/").pop()}`;
     }),
+    record: vi.fn(async () => {}),
     index: vi.fn(async () => {}),
-    log: (e: SortEvent) => void events.push(e),
+    listUndone: vi.fn(async () => [...undone]),
+    forgetUndone: vi.fn(async () => {}),
+    show: (next: SorterView) => void (view = next),
   };
   const sorter = createSorter(deps);
-  const messages = () => events.map((e) => e.message);
-  return { sorter, deps, dump, put, events, messages };
+  const rows = (list: "needsChoice" | "inProgress" | "waiting" | "failed") =>
+    view[list].map((file) => `${file.name}: ${file.detail}`);
+  return { sorter, deps, dump, put, undone, rows, view: () => view };
 }
 
 const settle = () => vi.advanceTimersByTimeAsync(20_000);
@@ -35,18 +46,41 @@ beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
 
 describe("sorter", () => {
-  it("moves, then indexes under the returned path and name when the name clashes", async () => {
-    const { sorter, deps, messages } = setup(["a.txt"]);
-    deps.move.mockResolvedValue("/k/Work/a (2).txt");
-    sorter.check();
+  it("moves, records, then indexes under the returned path when the name clashes", async () => {
+    const t = setup(["a.txt"]);
+    t.deps.move.mockResolvedValue("/k/Work/a (2).txt");
+    t.sorter.check();
     await settle();
-    expect(deps.index).toHaveBeenCalledWith("/k/Work/a (2).txt", "a (2).txt", "text of /k/Dump/a.txt");
-    expect(messages()).toContain("Moved a.txt to /Work as a (2).txt");
+    expect(t.deps.record).toHaveBeenCalledWith("/k/Work/a (2).txt", "Work", "Note");
+    expect(t.deps.index).toHaveBeenCalledWith("/k/Work/a (2).txt", ["text of /k/Dump/a.txt"]);
+  });
+
+  it("shows each stage of a file", async () => {
+    const t = setup(["a.pdf"]);
+    const seen: string[] = [];
+    const note = () => t.view().inProgress.forEach((f) => seen.push(`${f.detail}/${f.status}`));
+    t.deps.read.mockImplementation(async (_, onPage) => {
+      note();
+      onPage(4, 12);
+      note();
+      return ["text"];
+    });
+    t.deps.classify.mockImplementation(async () => (note(), [to("Work")]));
+    t.sorter.check();
+    await vi.advanceTimersByTimeAsync(2_000);
+    note();
+    await settle();
+    expect(seen).toEqual([
+      "Copying/Waiting for copy to finish",
+      "Reading/Reading",
+      "Reading page 4 of 12/Reading",
+      "Read/Choosing a folder",
+    ]);
   });
 
   it("keeps going when single files can't be opened, read or moved", async () => {
-    const t = setup(["link.txt", "bad.pdf", "stuck.txt", "ok.txt"]);
-    const failFor = (name: string, action: Mock, error: string) => {
+    const t = setup(["link.txt", "bad.pdf", "locked.pdf", "stuck.txt", "ok.txt"]);
+    const failFor = (name: string, action: Mock, error: unknown) => {
       const original = action.getMockImplementation()!;
       action.mockImplementation(async (path, ...rest) => {
         if (path.includes(name)) throw error;
@@ -54,46 +88,72 @@ describe("sorter", () => {
       });
     };
     failFor("link", t.deps.stat, "forbidden path: /k/Dump/link.txt");
-    failFor("bad", t.deps.readText, "Permission denied (os error 13)");
+    failFor("bad", t.deps.read, "Invalid PDF structure");
+    failFor("locked", t.deps.read, Object.assign(new Error("No password given"), { name: "PasswordException" }));
     failFor("stuck", t.deps.move, "disk is full");
     t.sorter.check();
     await settle();
     t.sorter.check();
     await settle();
-    expect(t.events.filter((e) => e.kind === "left").map((e) => e.message)).toEqual([
-      "link.txt stays in Dump: it couldn't be read. Kendall doesn't have permission to use it.",
-      "bad.pdf stays in Dump: it couldn't be read. Kendall doesn't have permission to use it.",
-      "stuck.txt stays in Dump: it couldn't be moved. disk is full",
+    expect(t.rows("failed")).toEqual([
+      "link.txt: Kendall doesn't have permission to use it.",
+      "bad.pdf: Kendall couldn't open this file. It may be damaged.",
+      "locked.pdf: This PDF is locked with a password",
+      "stuck.txt: Kendall couldn't move it. disk is full",
     ]);
-    expect(t.messages()).toContain("Indexed ok.txt");
+    expect(t.deps.index).toHaveBeenCalledTimes(1);
   });
 
-  it("logs an indexing failure after the move and still handles the next file", async () => {
+  it("tries a failed file again only when asked", async () => {
+    const t = setup(["a.txt"]);
+    t.deps.read.mockRejectedValueOnce("nope");
+    t.sorter.check();
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(t.deps.read).toHaveBeenCalledTimes(1);
+    t.sorter.retry("/k/Dump/a.txt");
+    await settle();
+    expect(t.deps.move).toHaveBeenCalledTimes(1);
+  });
+
+  it("says which files can't be searched yet, and indexes them on retry", async () => {
     const t = setup(["a.txt", "b.txt"]);
     t.deps.index.mockRejectedValueOnce(new Error("model offline"));
+    vi.spyOn(console, "error").mockImplementationOnce(() => {});
     t.sorter.check();
     await settle();
-    expect(t.events.filter((e) => e.kind === "failed")).toHaveLength(1);
-    expect(t.messages()).toContain("Indexed b.txt");
+    expect(t.view().unindexed).toEqual(["a.txt"]);
+    expect(t.deps.index).toHaveBeenCalledTimes(2);
+    t.sorter.retry();
+    await settle();
+    expect(t.view().unindexed).toEqual([]);
   });
 
-  it("tries again after an AI problem without repeating itself in the log", async () => {
+  it("tries again every two minutes after an AI problem", async () => {
     const t = setup(["a.txt"]);
     t.deps.classify.mockRejectedValue(new Error("offline"));
     t.sorter.check();
     await vi.advanceTimersByTimeAsync(300_000);
     expect(t.deps.classify).toHaveBeenCalledTimes(3);
-    expect(t.messages()).toEqual([
-      "Detected new file: a.txt",
-      "a.txt stays in Dump: it couldn't be sorted yet. offline",
-    ]);
+    expect(t.rows("waiting")).toEqual(["a.txt: Added today"]);
+    expect(t.view().aiProblem).toBeDefined();
 
-    t.deps.classify.mockResolvedValue(["Work"]);
+    t.deps.classify.mockResolvedValue([to("Work")]);
     t.sorter.retry();
     await settle();
-    expect(t.messages()).toContain("Moved a.txt to /Work");
+    expect(t.deps.move).toHaveBeenCalledTimes(1);
+    expect(t.view().aiProblem).toBeUndefined();
     await vi.advanceTimersByTimeAsync(300_000);
     expect(t.deps.classify).toHaveBeenCalledTimes(4);
+  });
+
+  it("waits as long as a usage limit says", async () => {
+    const t = setup(["a.txt"]);
+    t.deps.classify.mockRejectedValueOnce(new RateLimitError("busy", 40_000));
+    t.sorter.check();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(t.deps.classify).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(t.deps.move).toHaveBeenCalledTimes(1);
   });
 
   it("tries again at once if AI settings change while a request is failing", async () => {
@@ -104,31 +164,113 @@ describe("sorter", () => {
     });
     t.sorter.check();
     await settle();
-    expect(t.messages()).toContain("Moved a.txt to /Work");
+    expect(t.deps.move).toHaveBeenCalledTimes(1);
   });
 
-  it("stops retrying a file once the AI has given no answer for it", async () => {
-    const t = setup(["a.txt"]);
-    t.deps.classify.mockRejectedValueOnce(new Error("offline")).mockResolvedValue([undefined]);
+  it("asks when the AI is unsure or gives no answer, and moves once chosen", async () => {
+    const t = setup(["a.txt", "b.txt", "c.txt"]);
+    t.deps.classify.mockResolvedValue([to("Work", false), undefined, to("Misc")]);
     t.sorter.check();
-    await vi.advanceTimersByTimeAsync(130_000);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(t.deps.classify.mock.calls[0][1]).toEqual(["Work"]);
+    expect(t.deps.classify).toHaveBeenCalledTimes(1);
+    expect(t.deps.move.mock.calls).toEqual([["/k/Dump/c.txt", "Misc"]]);
+    expect(t.rows("needsChoice")).toEqual(["a.txt: Two fit", "b.txt: Kendall isn't sure which folder fits"]);
+
+    await t.sorter.fileInto("/k/Dump/a.txt", "Work");
+    expect(t.deps.record).toHaveBeenLastCalledWith("/k/Work/a.txt", "Work", "Note");
+    expect(t.deps.index).toHaveBeenLastCalledWith("/k/Work/a.txt", ["text of /k/Dump/a.txt"]);
+    expect(t.rows("needsChoice")).toHaveLength(1);
+  });
+
+  it("asks before every move when told to", async () => {
+    const t = setup(["a.txt"]);
+    t.deps.alwaysAsk.mockResolvedValue(true);
+    t.sorter.check();
+    await settle();
+    expect(t.deps.move).not.toHaveBeenCalled();
+    expect(t.rows("needsChoice")).toEqual(["a.txt: Note"]);
+  });
+
+  it("never moves a file twice when it is chosen during a check", async () => {
+    const t = setup(["a.txt"]);
+    t.deps.classify.mockResolvedValue([to("Work", false)]);
+    t.sorter.check();
+    await settle();
+    t.put("b.txt");
+    t.deps.classify.mockImplementationOnce(async () => {
+      await t.sorter.fileInto("/k/Dump/a.txt", "Work");
+      return [to("Work")];
+    });
+    t.sorter.check();
+    const twice = [t.sorter.fileInto("/k/Dump/a.txt", "Work"), t.sorter.fileInto("/k/Dump/a.txt", "Work")];
+    await Promise.all(twice);
+    await settle();
+    expect(t.deps.move.mock.calls.map(([path]) => path)).toEqual(["/k/Dump/a.txt", "/k/Dump/b.txt"]);
+    expect(t.rows("failed")).toEqual([]);
+  });
+
+  it("leaves an undone file alone, and lets the name go once the file leaves Dump", async () => {
+    const t = setup(["today.txt", "old.txt"]);
+    t.undone.push(
+      { name: "today.txt", createdAt: new Date() },
+      { name: "old.txt", createdAt: new Date(0) },
+      { name: "gone.txt", createdAt: new Date() },
+    );
+    t.sorter.check();
+    await vi.advanceTimersByTimeAsync(300_000);
     t.sorter.retry();
     await settle();
-    expect(t.messages().filter((m) => m.includes("no answer"))).toHaveLength(1);
+    expect(t.deps.read).not.toHaveBeenCalled();
+    expect(t.rows("needsChoice")).toEqual(["old.txt: You moved this back to Dump"]);
+    expect(t.rows("inProgress")).toEqual([]);
+    expect(t.deps.forgetUndone).toHaveBeenCalledWith("gone.txt");
+    expect(t.deps.forgetUndone).not.toHaveBeenCalledWith("today.txt");
   });
 
-  it("sends invented and reserved folders to Misc, and leaves files the AI skipped", async () => {
-    const t = setup(["a.txt", "b.txt", "c.txt", "d.txt"]);
-    t.deps.classify.mockResolvedValue(["Invented", "Projects", " work ", undefined]);
+  it("leaves files waiting while paused, then files them", async () => {
+    const t = setup(["a.txt"]);
+    t.deps.canSort.mockResolvedValue(false);
+    t.sorter.check();
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(t.deps.read).not.toHaveBeenCalled();
+    expect(t.rows("waiting")).toEqual(["a.txt: Added today"]);
+    t.deps.canSort.mockResolvedValue(true);
+    t.sorter.retry();
+    await settle();
+    expect(t.deps.move).toHaveBeenCalledTimes(1);
+  });
+
+  it("doesn't move a file if filing is paused while the AI decides", async () => {
+    const t = setup(["a.txt"]);
+    t.deps.classify.mockImplementationOnce(async () => {
+      t.deps.canSort.mockResolvedValue(false);
+      return [to("Work")];
+    });
     t.sorter.check();
     await settle();
-    expect(t.deps.classify.mock.calls[0][1]).toEqual(["Work"]);
-    expect(t.deps.move.mock.calls).toEqual([
-      ["/k/Dump/a.txt", "Misc"],
-      ["/k/Dump/b.txt", "Misc"],
-      ["/k/Dump/c.txt", "Work"],
-    ]);
-    expect(t.messages()).toContain("d.txt stays in Dump: the AI gave no answer for it.");
+    expect(t.deps.move).not.toHaveBeenCalled();
+    expect(t.rows("waiting")).toHaveLength(1);
+  });
+
+  it("finishes the move on its way before pausing, and starts no more", async () => {
+    const t = setup(["a.txt", "b.txt"]);
+    let finish = () => {};
+    t.deps.record.mockImplementationOnce(() => new Promise<void>((resolve) => (finish = resolve)));
+    t.sorter.check();
+    await settle();
+    const paused = vi.fn();
+    t.sorter.pause().then(paused);
+    await settle();
+    expect(paused).not.toHaveBeenCalled();
+    finish();
+    await settle();
+    expect(paused).toHaveBeenCalled();
+    expect(t.deps.index).toHaveBeenCalledTimes(1);
+    expect(t.deps.move).toHaveBeenCalledTimes(1);
+    t.sorter.resume();
+    await settle();
+    expect(t.deps.move).toHaveBeenCalledTimes(2);
   });
 
   it("waits for a file that is still being copied", async () => {
@@ -138,9 +280,9 @@ describe("sorter", () => {
       await vi.advanceTimersByTimeAsync(1000);
       t.put("big.pdf", { size: i * 100 });
     }
-    expect(t.deps.readText).not.toHaveBeenCalled();
+    expect(t.deps.read).not.toHaveBeenCalled();
     await settle();
-    expect(t.deps.readText).toHaveBeenCalledTimes(1);
+    expect(t.deps.read).toHaveBeenCalledTimes(1);
     expect(t.deps.move).toHaveBeenCalledTimes(1);
   });
 
@@ -148,11 +290,11 @@ describe("sorter", () => {
     const t = setup(["a.txt"]);
     t.deps.classify.mockImplementationOnce(async () => {
       t.put("a.txt", { size: 99, mtime: 2 });
-      return ["Work"];
+      return [to("Work")];
     });
     t.sorter.check();
     await settle();
-    expect(t.deps.readText).toHaveBeenCalledTimes(2);
+    expect(t.deps.read).toHaveBeenCalledTimes(2);
     expect(t.deps.move).toHaveBeenCalledTimes(1);
   });
 
@@ -162,12 +304,12 @@ describe("sorter", () => {
       t.put("b.txt");
       t.sorter.check();
       t.sorter.check();
-      return ["Work"];
+      return [to("Work")];
     });
     t.sorter.check();
     t.sorter.check();
     await settle();
-    expect(t.deps.readText).toHaveBeenCalledTimes(2);
+    expect(t.deps.read).toHaveBeenCalledTimes(2);
     expect(t.deps.move.mock.calls.map(([path]) => path)).toEqual(["/k/Dump/a.txt", "/k/Dump/b.txt"]);
   });
 
@@ -175,30 +317,31 @@ describe("sorter", () => {
     const t = setup([".DS_Store", "a.pdf.crdownload", "b.PART", "c.tmp", "d.download"]);
     t.sorter.check();
     await settle();
-    expect(t.events).toEqual([]);
+    expect(t.view().inProgress).toEqual([]);
+    expect(t.view().failed).toEqual([]);
     t.dump.delete("/k/Dump/a.pdf.crdownload");
     t.put("a.pdf");
     t.sorter.check();
-    t.sorter.check();
     await settle();
-    expect(t.messages()).toContain("Moved a.pdf to /Work");
+    expect(t.deps.move).toHaveBeenCalledWith("/k/Dump/a.pdf", "Work");
   });
 
-  it("leaves unsupported, empty and folder entries in Dump, logging each once", async () => {
+  it("keeps unsupported, empty and folder entries in Dump, and forgets ones that are removed", async () => {
     const t = setup(["movie.mp4"]);
     t.put("empty.txt", { size: 0 });
     t.put("Photos", { isDirectory: true });
     t.sorter.check();
     await settle();
-    t.put("Photos", { isDirectory: true, mtime: 2 });
+    expect(t.deps.classify).not.toHaveBeenCalled();
+    expect(t.rows("failed")).toEqual([
+      "movie.mp4: Kendall can't read this type of file",
+      "empty.txt: This file is empty",
+      "Photos: Kendall doesn't file folders",
+    ]);
+    t.dump.delete("/k/Dump/movie.mp4");
     t.sorter.check();
     await settle();
-    expect(t.deps.classify).not.toHaveBeenCalled();
-    expect(t.events.filter((e) => e.kind === "left").map((e) => e.message)).toEqual([
-      "movie.mp4 stays in Dump: this type of file isn't supported yet.",
-      "empty.txt stays in Dump: the file is empty.",
-      "Photos stays in Dump: folders aren't sorted.",
-    ]);
+    expect(t.rows("failed")).toHaveLength(2);
   });
 
   it("splits a large scan into batches, and one failed batch doesn't affect the next", async () => {
@@ -208,6 +351,8 @@ describe("sorter", () => {
     await settle();
     expect(t.deps.classify.mock.calls.map(([files]) => files.length)).toEqual([20, 5]);
     expect(t.deps.move).toHaveBeenCalledTimes(5);
+    await vi.advanceTimersByTimeAsync(200_000);
+    expect(t.deps.move).toHaveBeenCalledTimes(25);
   });
 
   it("does nothing more after stop, even with a request on its way", async () => {
@@ -219,18 +364,18 @@ describe("sorter", () => {
     t.sorter.check();
     await settle();
     expect(t.deps.classify).toHaveBeenCalledTimes(1);
-    expect(t.messages()).toEqual(["Detected new file: a.txt"]);
+    expect(t.view().waiting).toEqual([]);
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("logs a folder listing failure once, then recovers without a new file", async () => {
-    const t = setup(Array.from({ length: 25 }, (_, i) => `f${i}.txt`));
-    t.deps.listDump.mockRejectedValueOnce("disk gone").mockRejectedValueOnce("disk gone");
-    t.deps.listFolders.mockRejectedValueOnce("no folders").mockRejectedValueOnce("no folders");
+  it("reports that Dump can't be checked, then recovers without a new file", async () => {
+    const t = setup(["a.txt"]);
+    t.deps.listDump.mockRejectedValueOnce("disk gone");
     t.sorter.check();
-    await vi.advanceTimersByTimeAsync(500_000);
-    expect(t.messages().filter((m) => m === "Couldn't check Dump. disk gone")).toHaveLength(1);
-    expect(t.messages().filter((m) => m.includes("no folders"))).toHaveLength(25);
-    expect(t.deps.move).toHaveBeenCalledTimes(25);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(t.view().dumpProblem).toBe("disk gone");
+    await vi.advanceTimersByTimeAsync(200_000);
+    expect(t.view().dumpProblem).toBeUndefined();
+    expect(t.deps.move).toHaveBeenCalledTimes(1);
   });
 });

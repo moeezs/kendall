@@ -54,7 +54,7 @@ function toError(service: string, { status }: Response, data: unknown): Error {
 
   if (status === 429) return new RateLimitError(`${service}'s usage limit was reached.`, parseWait(detail));
   if (status === 401 || status === 403) {
-    return new Error(`${service} didn't accept this API key. Check that you copied all of it.`);
+    return new Error(`${service} didn't accept this key. Copy it again from the ${service} console.`);
   }
   if (status === 404) return new Error(`${service} doesn't have this model. Choose another one in Settings.`);
   if (status >= 500) return new Error(`${service} is having problems right now.`);

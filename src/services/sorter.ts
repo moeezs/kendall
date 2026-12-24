@@ -1,5 +1,9 @@
+import type { DumpFile } from "../hooks/useFiling";
+import { describeDay, isToday } from "../lib/dates";
 import { describeError, describeFileError } from "../lib/errors";
-import { pickFolder, RESERVED_FOLDERS } from "../lib/names";
+import { RESERVED_FOLDERS } from "../lib/names";
+import type { Answer } from "./categorize";
+import { RateLimitError } from "./llm/types";
 
 const SUPPORTED_EXTENSIONS = ["txt", "md", "docx", "pdf", "png", "jpg", "jpeg"];
 const UNFINISHED_EXTENSIONS = ["crdownload", "download", "part", "tmp"];
@@ -13,10 +17,23 @@ export interface FileState {
   isDirectory: boolean;
 }
 
-export interface SortEvent {
-  kind: "detected" | "moved" | "indexed" | "left" | "failed";
-  message: string;
-  folder: string;
+/** A file the person moved back to Dump with Undo. */
+export interface UndoneFile {
+  name: string;
+  createdAt: Date;
+}
+
+export interface SorterView {
+  needsChoice: DumpFile[];
+  inProgress: DumpFile[];
+  waiting: DumpFile[];
+  failed: DumpFile[];
+  /** Set while files wait for the AI to work again. */
+  aiProblem?: { error: unknown; retryAt: number };
+  /** Set if Dump couldn't be checked. */
+  dumpProblem?: string;
+  /** Names of files that were filed but can't be searched yet. */
+  unindexed: string[];
 }
 
 export interface SorterDeps {
@@ -24,20 +41,36 @@ export interface SorterDeps {
   listFolders(): Promise<string[]>;
   /** Returns null if the file is gone. */
   stat(path: string): Promise<FileState | null>;
-  readText(path: string): Promise<string>;
+  read(path: string, onPage: (page: number, total: number) => void): Promise<string[]>;
+  /** False while filing is paused or no AI is chosen. */
+  canSort(): Promise<boolean>;
+  alwaysAsk(): Promise<boolean>;
   /** Answers in the same order as `files`. Throws if the AI can't be used. */
-  classify(files: { fileName: string; text: string }[], folders: string[]): Promise<unknown[]>;
+  classify(files: { fileName: string; text: string }[], folders: string[]): Promise<(Answer | undefined)[]>;
   /** Returns the new path. */
   move(path: string, folder: string): Promise<string>;
-  index(path: string, fileName: string, text: string): Promise<void>;
-  log(event: SortEvent): void;
+  record(path: string, folder: string, kind: string): Promise<void>;
+  index(path: string, pages: string[]): Promise<void>;
+  listUndone(): Promise<UndoneFile[]>;
+  /** Stops holding an undone file that is no longer in Dump. */
+  forgetUndone(name: string): Promise<void>;
+  show(view: SorterView): void;
 }
 
-interface DumpFile {
+interface Entry {
+  list: "needsChoice" | "inProgress" | "waiting" | "failed";
+  /** The file stays as it is until this changes. */
+  version: string;
+  row: DumpFile;
+  pages: string[];
+  kind: string;
+}
+
+interface ReadFile {
   path: string;
   name: string;
   version: string;
-  text: string;
+  pages: string[];
 }
 
 const nameOf = (path: string) => path.split("/").pop() ?? "";
@@ -48,12 +81,23 @@ function isIgnored(name: string): boolean {
   return name.startsWith(".") || UNFINISHED_EXTENSIONS.includes(extensionOf(name));
 }
 
+function describeReadError(err: unknown): string {
+  if (err instanceof Error && err.name === "PasswordException") return "This PDF is locked with a password";
+  const reason = describeFileError(err);
+  return reason.includes("permission") ? reason : "Kendall couldn't open this file. It may be damaged.";
+}
+
 export function createSorter(deps: SorterDeps) {
   const lastSeen = new Map<string, string>();
-  /** Files that stay in Dump until they change. */
-  const skipped = new Map<string, string>();
-  /** Skipped files that `retry` tries again, and why they were skipped. */
-  const waiting = new Map<string, string>();
+  const addedAt = new Map<string, Date>();
+  const entries = new Map<string, Entry>();
+  const moving = new Set<string>();
+  const unindexed = new Map<string, string[]>();
+  /** Moves and indexing on their way. */
+  const working = new Set<Promise<void>>();
+  let paused = false;
+  let aiProblem: SorterView["aiProblem"];
+  let dumpProblem: string | undefined;
 
   let checkTimer: ReturnType<typeof setTimeout> | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -61,10 +105,42 @@ export function createSorter(deps: SorterDeps) {
   let checkAgain = false;
   let retryAfterCheck = false;
   let stopped = false;
-  let lastFailure = "";
 
-  function log(kind: SortEvent["kind"], message: string, folder = "Dump") {
-    if (!stopped) deps.log({ kind, message, folder });
+  function show() {
+    if (stopped) return;
+    const rows = (list: Entry["list"]) => [...entries.values()].filter((e) => e.list === list).map((e) => e.row);
+    deps.show({
+      needsChoice: rows("needsChoice"),
+      inProgress: rows("inProgress"),
+      waiting: rows("waiting"),
+      failed: rows("failed"),
+      aiProblem,
+      dumpProblem,
+      unindexed: [...unindexed.keys()].map(nameOf),
+    });
+  }
+
+  function put(
+    list: Entry["list"],
+    { path, name, version, pages = [] }: Omit<ReadFile, "pages"> & { pages?: string[] },
+    row: Omit<DumpFile, "path" | "name">,
+    kind = "",
+  ) {
+    entries.set(path, { list, version, pages, kind, row: { path, name, ...row } });
+    show();
+  }
+
+  function remove(path: string) {
+    if (entries.delete(path)) show();
+  }
+
+  function fail(file: Omit<ReadFile, "pages"> & { pages?: string[] }, detail: string, canRetry: boolean) {
+    put("failed", file, { detail, canRetry });
+  }
+
+  function wait(file: ReadFile) {
+    const added = addedAt.get(file.path) ?? new Date();
+    put("waiting", file, { detail: `Added ${describeDay(added)}` });
   }
 
   function check() {
@@ -79,139 +155,217 @@ export function createSorter(deps: SorterDeps) {
     isChecking = true;
     try {
       await sortDump();
-      lastFailure = "";
+      dumpProblem = undefined;
     } catch (err) {
-      const failure = `Couldn't check Dump. ${describeFileError(err)}`;
-      if (failure !== lastFailure) log("failed", failure);
-      lastFailure = failure;
-      retryLater();
+      dumpProblem = describeFileError(err);
+      retryLater(RETRY_DELAY);
     }
     isChecking = false;
+    if (![...entries.values()].some((e) => e.list === "waiting")) aiProblem = undefined;
+    show();
     if (retryAfterCheck) retry();
     else if (checkAgain) check();
   }
 
-  function retry() {
-    retryAfterCheck = isChecking;
-    waiting.forEach((_, path) => skipped.delete(path));
+  /** Tries one failed file again, or everything that is waiting. */
+  function retry(path?: string) {
+    if (path) {
+      entries.delete(path);
+      show();
+    } else {
+      retryAfterCheck = isChecking;
+      for (const entry of entries.values()) if (entry.list === "waiting") entry.version = "";
+      track(retryIndexing());
+    }
     check();
   }
 
-  function retryLater() {
+  function retryLater(delay: number) {
     clearTimeout(retryTimer);
-    if (!stopped) retryTimer = setTimeout(retry, RETRY_DELAY);
+    if (!stopped) retryTimer = setTimeout(retry, delay);
   }
 
-  function skip({ path, name, version }: DumpFile, reason: string) {
-    skipped.set(path, version);
-    waiting.delete(path);
-    log("left", `${name} stays in Dump: ${reason}`);
-  }
-
-  function skipUntilRetry(files: DumpFile[], reason: string) {
-    for (const file of files) {
-      const alreadyLogged = waiting.get(file.path) === reason;
-      if (alreadyLogged) skipped.set(file.path, file.version);
-      else skip(file, reason);
-      waiting.set(file.path, reason);
-    }
-    retryLater();
+  async function retryIndexing() {
+    for (const [path, pages] of [...unindexed]) await index(path, pages);
   }
 
   async function sortDump() {
-    const files: DumpFile[] = [];
-    for (const path of await deps.listDump()) {
+    // Listed before Dump, so a file undone meanwhile can't look like one that has left Dump.
+    const undone = await deps.listUndone();
+    const paths = await deps.listDump();
+    for (const path of new Set([...entries.keys(), ...lastSeen.keys()])) {
+      if (paths.includes(path)) continue;
+      lastSeen.delete(path);
+      addedAt.delete(path);
+      entries.delete(path);
+    }
+    const names = paths.map(nameOf);
+    for (const { name } of undone) if (!names.includes(name)) await deps.forgetUndone(name);
+
+    const files: ReadFile[] = [];
+    for (const path of paths) {
       if (stopped) return;
       if (files.length === MAX_BATCH) {
         checkAgain = true;
         break;
       }
-      const file = await readIfReady(path);
+      const file = await readIfReady(path, undone);
       if (file) files.push(file);
     }
     if (files.length > 0 && !stopped) await sortFiles(files);
   }
 
-  async function readIfReady(path: string): Promise<DumpFile | null> {
-    const file = { path, name: nameOf(path), version: "", text: "" };
-    if (isIgnored(file.name)) return null;
+  async function readIfReady(path: string, undone: UndoneFile[]): Promise<ReadFile | null> {
+    const file = { path, name: nameOf(path), version: "" };
+    if (isIgnored(file.name) || moving.has(path)) return null;
 
     try {
       const state = await deps.stat(path);
       if (!state) return null;
       file.version = versionOf(state);
-      if (skipped.get(path) === file.version) return null;
 
-      const isStillChanging = lastSeen.get(path) !== file.version;
-      if (isStillChanging) {
-        if (!lastSeen.has(path)) log("detected", `Detected new file: ${file.name}`);
+      const held = undone.find((u) => u.name === file.name);
+      if (held) {
+        // Today's are listed under "Filed today", with Redo.
+        if (isToday(held.createdAt)) remove(path);
+        else put("needsChoice", file, { detail: "You moved this back to Dump" });
+        return null;
+      }
+      if (entries.get(path)?.version === file.version && entries.get(path)!.list !== "inProgress") return null;
+
+      if (!addedAt.has(path)) addedAt.set(path, new Date());
+      if (lastSeen.get(path) !== file.version) {
         lastSeen.set(path, file.version);
+        put("inProgress", file, { detail: "Copying", status: "Waiting for copy to finish" });
         checkAgain = true;
         return null;
       }
 
-      if (state.isDirectory) skip(file, "folders aren't sorted.");
+      if (state.isDirectory) put("failed", file, { detail: "Kendall doesn't file folders", isFolder: true });
       else if (!SUPPORTED_EXTENSIONS.includes(extensionOf(file.name)))
-        skip(file, "this type of file isn't supported yet.");
-      else if (state.size === 0) skip(file, "the file is empty.");
-      else return { ...file, text: await deps.readText(path) };
+        fail(file, "Kendall can't read this type of file", false);
+      else if (state.size === 0) fail(file, "This file is empty", false);
+      else if (!(await deps.canSort())) wait({ ...file, pages: [] });
+      else {
+        const reading = (detail: string) => put("inProgress", file, { detail, status: "Reading" });
+        reading("Reading");
+        const pages = await deps.read(path, (page, total) => reading(`Reading page ${page} of ${total}`));
+        put("inProgress", { ...file, pages }, { detail: "Read", status: "Choosing a folder" });
+        return { ...file, pages };
+      }
     } catch (err) {
-      if (skipped.get(path) !== file.version) skip(file, `it couldn't be read. ${describeFileError(err)}`);
+      fail(file, describeReadError(err), true);
     }
     return null;
   }
 
-  async function sortFiles(files: DumpFile[]) {
+  async function sortFiles(files: ReadFile[]) {
     let folders: string[];
-    let answers: unknown[];
+    let answers: (Answer | undefined)[];
     try {
       folders = (await deps.listFolders()).filter((folder) => !RESERVED_FOLDERS.includes(folder));
       if (stopped) return;
       answers = await deps.classify(
-        files.map(({ name, text }) => ({ fileName: name, text })),
+        files.map(({ name, pages }) => ({ fileName: name, text: pages.join("\n") })),
         folders,
       );
+      aiProblem = undefined;
     } catch (err) {
-      skipUntilRetry(files, `it couldn't be sorted yet. ${describeFileError(err)}`);
+      const delay = (err instanceof RateLimitError && err.waitMs) || RETRY_DELAY;
+      aiProblem = { error: err, retryAt: Date.now() + delay };
+      files.forEach(wait);
+      retryLater(delay);
       return;
     }
 
     for (const [i, file] of files.entries()) {
       if (stopped) return;
-      if (answers[i] === undefined) skip(file, "the AI gave no answer for it.");
-      else await moveFile(file, pickFolder(answers[i], folders));
+      await decide(file, answers[i]);
     }
   }
 
-  async function moveFile(file: DumpFile, folder: string) {
-    let newPath: string;
+  async function decide(file: ReadFile, answer: Answer | undefined) {
     try {
       const state = await deps.stat(file.path);
-      if (stopped) return;
+      const canSort = await deps.canSort();
+      const alwaysAsk = await deps.alwaysAsk();
+      if (stopped || moving.has(file.path)) return;
       const changedSinceRead = !state || versionOf(state) !== file.version;
       if (changedSinceRead) {
         checkAgain = true;
         return;
       }
-      newPath = await deps.move(file.path, folder);
+      // `paused` is checked here, with no await before the move, so `pause` can't miss one.
+      if (!canSort || paused) wait(file);
+      else if (!answer?.folder || !answer.sure || alwaysAsk) {
+        const reason = answer?.sure && alwaysAsk ? answer.kind : answer?.reason;
+        const detail = reason || "Kendall isn't sure which folder fits";
+        put("needsChoice", file, { detail }, answer?.kind);
+      } else await track(moveFile(file.path, answer.folder, answer.kind, file.pages));
     } catch (err) {
-      skip(file, `it couldn't be moved. ${describeFileError(err)}`);
-      return;
+      fail(file, `Kendall couldn't move it. ${describeFileError(err)}`, true);
     }
-    lastSeen.delete(file.path);
-    waiting.delete(file.path);
+  }
 
-    const newName = nameOf(newPath);
-    const renamed = newName === file.name ? "" : ` as ${newName}`;
-    log("moved", `Moved ${file.name} to /${folder}${renamed}`, folder);
+  function track(work: Promise<void>): Promise<void> {
+    const done = () => void working.delete(work);
+    working.add(work);
+    work.then(done, done);
+    return work;
+  }
 
+  /** Resolves once nothing is being moved or saved. No more moves start until `resume`. */
+  async function pause() {
+    paused = true;
+    await Promise.allSettled([...working]);
+  }
+
+  function resume() {
+    paused = false;
+    retry();
+  }
+
+  /** `moving` is claimed before the first await, so a file is never moved twice. */
+  async function moveFile(path: string, folder: string, kind: string, pages: string[]) {
+    moving.add(path);
+    let newPath: string;
     try {
-      await deps.index(newPath, newName, file.text);
-      log("indexed", `Indexed ${newName}`, folder);
-    } catch (err) {
-      const reason = describeError(err);
-      log("failed", `${newName} was moved but couldn't be indexed, so chat can't find it. ${reason}`, folder);
+      newPath = await deps.move(path, folder);
+    } finally {
+      moving.delete(path);
     }
+    lastSeen.delete(path);
+    addedAt.delete(path);
+    remove(path);
+    await deps.record(newPath, folder, kind);
+    await index(newPath, pages);
+  }
+
+  async function index(path: string, pages: string[]) {
+    try {
+      await deps.index(path, pages);
+      unindexed.delete(path);
+    } catch (err) {
+      console.error("Failed to index a filed file:", describeError(err));
+      unindexed.set(path, pages);
+    }
+    show();
+  }
+
+  /** Files one the person chose a folder for. */
+  async function fileInto(path: string, folder: string) {
+    const entry = entries.get(path);
+    if (!entry || moving.has(path)) return;
+    try {
+      await track(moveFile(path, folder, entry.kind, entry.pages));
+    } catch (err) {
+      fail(
+        { path, name: entry.row.name, version: entry.version },
+        `Kendall couldn't move it. ${describeFileError(err)}`,
+        true,
+      );
+    }
+    check();
   }
 
   function stop() {
@@ -220,5 +374,5 @@ export function createSorter(deps: SorterDeps) {
     clearTimeout(retryTimer);
   }
 
-  return { check, retry, stop };
+  return { check, retry, fileInto, pause, resume, stop };
 }

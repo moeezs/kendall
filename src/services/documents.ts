@@ -1,29 +1,27 @@
-import { describeError } from "../lib/errors";
-import { chat, estimateTokens, maxRequestTokens, parseJsonObject } from "./llm";
-import { searchFiles } from "./search";
+import { chat, estimateTokens, maxRequestTokens, parseJsonObject, type WaitControl } from "./llm";
+import { searchPassages, type Passage } from "./files";
 
-export interface AgentStep {
-  phase: "researching" | "planning" | "writing" | "refining" | "done" | "error";
-  message: string;
-  detail?: string;
-}
-
-interface SourceFile {
-  filename: string;
-  content: string;
-}
-
-interface Section {
+export interface Section {
   heading: string;
-  brief: string;
+  /** Empty until the section is written. */
+  text: string;
+  /** What the outline says it should cover, needed to write it later. */
+  brief?: string;
+  /** The file it mostly came from. */
+  from?: string;
 }
 
-interface Outline {
+export interface Draft {
   title: string;
   sections: Section[];
 }
 
-type OnStep = (step: AgentStep) => void;
+export interface SourceFile {
+  filename: string;
+  content: string;
+}
+
+export type Control = Required<WaitControl>;
 
 const PLANNER = `You are a document architect. Given a request and source material, create a structured outline for the document.
 
@@ -42,73 +40,69 @@ Rules:
 - Maintain consistency with previously written sections.
 - Output ONLY the section body text. Do NOT repeat the section heading — it is added automatically.`;
 
-const EDITOR = `You are a document editor. Polish and refine the given document draft.
-
-Rules:
-- Fix inconsistencies, awkward phrasing, and factual errors.
-- Improve transitions and flow between sections.
-- Do NOT use markdown formatting. Plain text only, with section headings on their own lines.
-- Keep the exact same structure (title + sections). Do NOT add or remove sections.
-- Output the complete refined document.`;
-
 const REVISER = `You are a precise document revision specialist. You receive an existing document and specific revision instructions.
 
 Rules:
 - Make ONLY the changes requested. Preserve everything that isn't being changed.
 - Do NOT rewrite sections that don't need revision — keep their wording as close to the original as possible.
-- Do NOT use markdown formatting. Plain text only, with section headings on their own lines.
+- Do NOT use markdown formatting inside headings or text. Plain text only.
 - If asked to add content, insert it in the most appropriate location.
 - If asked to remove content, remove it cleanly without leaving gaps.
 - If asked to change tone or style, apply it consistently throughout.
-- Output the complete revised document (not just the changed parts).`;
+- Reply with ONLY a valid JSON object holding the complete revised document (not just the changed parts):
+{"title": "Document Title", "sections": [{"heading": "Section Heading", "text": "Section text"}]}`;
 
-function askWriter(system: string, prompt: string, maxTokens: number, json = false) {
-  return chat("documents", {
-    messages: [
-      { role: "system", content: system },
-      { role: "user", content: prompt },
-    ],
-    json,
-    maxTokens,
-  });
+function ask(control: Control, system: string, prompt: string, maxTokens: number, json = false) {
+  const messages = [
+    { role: "system" as const, content: system },
+    { role: "user" as const, content: prompt },
+  ];
+  return chat("documents", { messages, json, maxTokens }, control);
 }
+
+const formatSource = (filename: string, content: string) => `[${filename}]\n${content}`;
 
 function formatFiles(files: SourceFile[], maxLength: number): string {
-  return files.map((file) => `[${file.filename}]\n${file.content.slice(0, maxLength)}`).join("\n\n---\n\n");
+  return files.map((file) => formatSource(file.filename, file.content.slice(0, maxLength))).join("\n\n---\n\n");
 }
 
-async function findRelatedFiles(prompt: string, linkedFiles: SourceFile[]): Promise<SourceFile[]> {
-  const found = await searchFiles(prompt, 5);
-  return found
-    .filter((file) => !linkedFiles.some((linked) => linked.filename === file.filename))
-    .slice(0, 3)
-    .map((file) => ({ filename: file.filename, content: file.content ?? "" }));
+function mostUsedFile(passages: Passage[]): string | undefined {
+  const uses = (filename: string) => passages.filter((passage) => passage.filename === filename).length;
+  return passages.map((passage) => passage.filename).sort((a, b) => uses(b) - uses(a))[0];
 }
 
-async function planDocument(prompt: string, projectName: string, files: SourceFile[]): Promise<Outline> {
+async function planDocument(request: string, projectName: string, files: SourceFile[], control: Control) {
   const fileList = files.map((file) => `- ${file.filename} (${file.content.length} chars)`).join("\n");
-  const request = `Project: ${projectName}
-User's request: ${prompt}
+  const prompt = `Project: ${projectName}
+User's request: ${request}
 
 Available source files:
 ${fileList || "(no project files linked)"}
 
 Create a document outline that best addresses the user's request.`;
 
-  const { text } = await askWriter(PLANNER, request, 1200, true);
-  const outline = parseJsonObject<Outline>(text);
-  if (!outline.title || !Array.isArray(outline.sections) || outline.sections.length === 0) {
+  const { text } = await ask(control, PLANNER, prompt, 1200, true);
+  const outline = parseJsonObject<Draft>(text);
+  const sections = Array.isArray(outline.sections) ? outline.sections : [];
+  if (!outline.title || sections.length === 0 || !sections.every((section) => section?.heading)) {
     throw new Error("The AI couldn't plan this document. Try again.");
   }
-  return outline;
+  return {
+    title: String(outline.title),
+    sections: sections.map(({ heading, brief }) => ({ heading: String(heading), brief, text: "" })),
+  };
 }
 
-async function writeSection(outline: Outline, section: Section, written: string[], sources: string): Promise<string> {
-  const previous = written
-    .map((text, i) => `--- ${outline.sections[i].heading} ---\n${text.slice(0, 500)}`)
+async function writeSection(draft: Draft, section: Section, files: SourceFile[], control: Control): Promise<Section> {
+  const passages = await searchPassages(`${draft.title}. ${section.heading}. ${section.brief}`, 6);
+  const excerpts = passages.map((passage) => formatSource(passage.filename, passage.content));
+  const sources = [...excerpts, formatFiles(files, 4000)].filter(Boolean).join("\n\n---\n\n");
+  const previous = draft.sections
+    .filter((written) => written.text)
+    .map((written) => `--- ${written.heading} ---\n${written.text.slice(0, 500)}`)
     .join("\n\n");
 
-  const request = `Document title: "${outline.title}"
+  const prompt = `Document title: "${draft.title}"
 
 Section to write now: "${section.heading}"
 Section brief: ${section.brief}
@@ -119,101 +113,78 @@ ${previous && `\n\nPreviously written sections:\n${previous}`}
 
 Write this section now. Be thorough and substantive.`;
 
-  try {
-    return (await askWriter(WRITER, request, 2000)).text;
-  } catch (err) {
-    console.error(`Failed to write section "${section.heading}":`, err);
-    return `[This section could not be generated: ${describeError(err)}]`;
-  }
+  const { text, truncated } = await ask(control, WRITER, prompt, 2000);
+  if (truncated) throw new Error("The answer was cut off.");
+  return { ...section, text, from: mostUsedFile(passages) };
 }
 
-/** Returns the draft unchanged if it is too long to polish in one request, or if polishing fails. */
-async function polish(draft: string): Promise<string> {
-  const limit = await maxRequestTokens();
-  const draftTokens = estimateTokens(draft);
-  if (draftTokens * 2 + 500 > limit) return draft;
-
-  try {
-    const request = `Review and polish this document draft. Preserve the structure exactly.\n\n${draft}`;
-    const polished = await askWriter(EDITOR, request, limit - draftTokens - 300);
-    return polished.truncated ? draft : polished.text;
-  } catch (err) {
-    console.error("Polishing failed, keeping the draft:", err);
-    return draft;
-  }
-}
-
-export async function generateDocument(
-  prompt: string,
+/**
+ * Writes every section that has no text yet, planning first if there is no draft.
+ * Yields the draft after the plan and after each section, so it can be saved.
+ */
+export async function* writeDocument(
+  start: string | Draft,
   projectName: string,
   files: SourceFile[],
-  onStep: OnStep,
-): Promise<string> {
-  onStep({ phase: "researching", message: "Analyzing project files and searching for relevant context..." });
-  const relatedFiles = await findRelatedFiles(prompt, files);
-  const sources = [formatFiles(files, 4000), formatFiles(relatedFiles, 2000)].filter(Boolean).join("\n\n---\n\n");
-  onStep({ phase: "researching", message: `Source files found: ${files.length + relatedFiles.length}.` });
+  control: Control,
+): AsyncGenerator<Draft> {
+  let draft: Draft = typeof start === "string" ? await planDocument(start, projectName, files, control) : start;
+  yield draft;
 
-  onStep({ phase: "planning", message: "Creating document outline..." });
-  const outline = await planDocument(prompt, projectName, files);
-  const { title, sections } = outline;
-  onStep({
-    phase: "planning",
-    message: `Outline ready: "${title}" — ${sections.length} sections`,
-    detail: sections.map((section, i) => `${i + 1}. ${section.heading}`).join("\n"),
-  });
-
-  const written: string[] = [];
-  for (const section of sections) {
-    onStep({
-      phase: "writing",
-      message: `Writing section ${written.length + 1}/${sections.length}: "${section.heading}"...`,
-    });
-    written.push(await writeSection(outline, section, written, sources));
+  for (const [index, section] of draft.sections.entries()) {
+    if (section.text) continue;
+    if (control.signal.aborted) return;
+    const written = await writeSection(draft, section, files, control);
+    draft = { ...draft, sections: draft.sections.map((other, i) => (i === index ? written : other)) };
+    yield draft;
   }
-  const body = sections.map((section, i) => `${section.heading}\n\n${written[i]}\n\n\n`).join("");
-
-  onStep({ phase: "refining", message: "Reviewing and polishing the complete document..." });
-  const document = await polish(`${title}\n\n${body}`);
-
-  onStep({ phase: "done", message: "Document generation complete." });
-  return document;
 }
 
 export async function reviseDocument(
-  existingDocument: string,
+  draft: Draft,
   instructions: string,
   projectName: string,
   files: SourceFile[],
-  onStep: OnStep,
-): Promise<string> {
-  onStep({ phase: "refining", message: "Applying targeted revisions to document..." });
-
-  const buildRequest = (sources: string) => `Project: ${projectName}
+  control: Control,
+): Promise<Draft> {
+  const current = JSON.stringify({
+    title: draft.title,
+    sections: draft.sections.map(({ heading, text }) => ({ heading, text })),
+  });
+  const buildPrompt = (sources: string) => `Project: ${projectName}
 
 Revision instructions: ${instructions}
 ${sources ? `\nSource files for reference:\n${sources}\n\n` : ""}
 Current document:
 ---
-${existingDocument}
+${current}
 ---
 
 Apply the revision instructions above. Change only what is specified — preserve everything else exactly as written. Return the complete revised document.`;
 
   // The answer repeats the whole document, so its space is set aside before adding source files.
-  const answerTokens = Math.ceil(estimateTokens(existingDocument) * 1.2) + 400;
-  const requestTokens = estimateTokens(REVISER + buildRequest(""));
+  const answerTokens = Math.ceil(estimateTokens(current) * 1.2) + 400;
+  const requestTokens = estimateTokens(REVISER + buildPrompt(""));
   const sourceTokens = (await maxRequestTokens()) - answerTokens - requestTokens;
   if (sourceTokens < 0) {
     throw new Error("This document is too long to change in one go. Try a model with a higher limit.");
   }
   const sources = formatFiles(files, 3000).slice(0, Math.min(6000, sourceTokens * 3));
 
-  const revised = await askWriter(REVISER, buildRequest(sources), answerTokens);
-  if (revised.truncated) {
+  const answer = await ask(control, REVISER, buildPrompt(sources), answerTokens, true);
+  if (answer.truncated) {
     throw new Error("The revised document was cut off, so your document was left as it was.");
   }
 
-  onStep({ phase: "done", message: "Revision complete." });
-  return revised.text;
+  const revised = parseJsonObject<Draft>(answer.text);
+  const isText = (value: unknown) => typeof value === "string" && value.trim() !== "";
+  const isComplete =
+    isText(revised.title) &&
+    Array.isArray(revised.sections) &&
+    revised.sections.length > 0 &&
+    revised.sections.every((section) => isText(section?.heading) && isText(section?.text));
+  if (!isComplete) {
+    throw new Error("The AI's answer was missing parts, so your document was left as it was.");
+  }
+  return { title: revised.title, sections: revised.sections.map(({ heading, text }) => ({ heading, text })) };
 }

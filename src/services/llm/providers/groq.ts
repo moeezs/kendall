@@ -6,7 +6,7 @@ const NOT_CHAT_MODELS = /whisper|tts|orpheus|guard|safeguard|compound/i;
 
 function connection(config: ProviderConfig) {
   const key = config.api_key?.trim();
-  if (!key) throw new Error("Add your Groq API key in Settings.");
+  if (!key) throw new Error("Add your Groq API key.");
   return {
     service: "Groq",
     headers: { Authorization: `Bearer ${key}` },
@@ -24,11 +24,11 @@ export const groq: Provider = {
       key: "api_key",
       label: "Groq API key",
       secret: true,
-      placeholder: "gsk_...",
-      help: "Stored on this Mac and sent only to Groq.",
-      link: { label: "Get a free key", url: "https://console.groq.com/keys" },
+      placeholder: "Starts with gsk_",
     },
   ],
+  note: "File names and short excerpts are sent to Groq.",
+  link: { label: "Get a key", url: "https://console.groq.com/keys" },
   defaultModels: {
     sort: "openai/gpt-oss-20b",
     chat: "openai/gpt-oss-20b",

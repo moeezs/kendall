@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "kendall",
+        "title": "Kendall",
         "width": 1024,
         "height": 768
       }
@@ -33,7 +33,7 @@
     ],
     "copyright": "© 2026 Kendall",
     "category": "Productivity",
-    "shortDescription": "A local-first personal AI OS",
-    "longDescription": "Drop files into a folder and they get automatically sorted. Ask questions across all your documents. Build projects and generate polished docs from your research. Control everything from your desktop — or from Telegram, on the go."
+    "shortDescription": "Files what you drop, answers questions and writes documents",
+    "longDescription": "Drop files into one folder and Kendall files them for you. Ask questions across your documents, and write new ones from them."
   }
 }

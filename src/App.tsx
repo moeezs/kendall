@@ -1,87 +1,62 @@
-import "./App.css";
 import { useEffect, useState } from "react";
-import { Briefcase, Database, Home, MessageCircle, Settings } from "lucide-react";
-import { ChatSection } from "@/components/chat";
-import { DbSection } from "@/components/db";
-import { HomeSection } from "@/components/home";
-import { OnboardingWizard } from "@/components/onboarding";
-import { SettingsSection } from "@/components/settings";
-import { NavBar } from "@/components/ui/navbar";
-import { WorkSection } from "@/components/work";
-import { useFileSorting } from "./hooks/useFileSorting";
+import { Sidebar, type Screen } from "./components/sidebar";
+import { useFiling, type Filing } from "./hooks/useFiling";
+import { useProvider } from "./hooks/useProvider";
+import { Ask } from "./screens/ask";
+import { Files } from "./screens/files";
+import { FirstRun } from "./screens/first-run";
+import { Inbox } from "./screens/inbox";
+import { Projects } from "./screens/projects";
+import { Settings } from "./screens/settings";
 import { getSetting } from "./services/settings";
 
-const NAV_ITEMS = [
-  { name: "Home", icon: Home },
-  { name: "Chat", icon: MessageCircle },
-  { name: "Work", icon: Briefcase },
-  { name: "DB", icon: Database },
-  { name: "Settings", icon: Settings },
-];
+const FILING_LABELS: Record<Filing["status"], string> = {
+  starting: "Starting",
+  watching: "Watching Dump",
+  paused: "Filing paused",
+  failed: "Can't watch Dump",
+};
 
-async function isOnboardingComplete(): Promise<boolean> {
-  try {
-    return (await getSetting("onboarding_complete")) === "true";
-  } catch (err) {
-    console.error("Failed to check onboarding state:", err);
-    return false;
-  }
-}
-
-function LoadingScreen() {
-  return (
-    <div className="h-screen w-screen bg-[#18181b] flex items-center justify-center">
-      <div className="flex flex-col items-center gap-4">
-        <img src="/kendall.svg" alt="Kendall" className="h-16 w-16" />
-        <p className="text-[#acabab] text-sm animate-pulse">Loading...</p>
-      </div>
-    </div>
-  );
-}
-
-function App() {
-  const [onboardingComplete, setOnboardingComplete] = useState<boolean | null>(null);
-  const [activeTab, setActiveTab] = useState("Home");
-  const [activeChatId, setActiveChatId] = useState<string | null>(null);
-  const { folders, setFolders, logs, setLogs, watchStatus } = useFileSorting(onboardingComplete === true);
+export default function App() {
+  const [isSetUp, setIsSetUp] = useState<boolean>();
+  const [hasFolders, setHasFolders] = useState(false);
+  const [screen, setScreen] = useState<Screen>("inbox");
+  const filing = useFiling(isSetUp || hasFolders);
+  const provider = useProvider();
 
   useEffect(() => {
-    isOnboardingComplete().then(setOnboardingComplete);
+    getSetting("onboarding_complete")
+      .then((value) => setIsSetUp(value === "true"))
+      .catch((err) => {
+        console.error("Failed to read the settings:", err);
+        setIsSetUp(false);
+      });
   }, []);
 
-  function openChat(id: string) {
-    setActiveChatId(id);
-    setActiveTab("Chat");
+  if (isSetUp === undefined) return null;
+  if (!isSetUp) {
+    return <FirstRun filing={filing} onFoldersReady={() => setHasFolders(true)} onFinish={() => setIsSetUp(true)} />;
   }
 
-  function forgetChat(id: string) {
-    setActiveChatId((current) => (current === id ? null : current));
-  }
-
-  if (onboardingComplete === null) return <LoadingScreen />;
-  if (!onboardingComplete) return <OnboardingWizard onComplete={() => setOnboardingComplete(true)} />;
+  const openSettings = () => setScreen("settings");
 
   return (
-    <div className="bg-[#18181b] text-[#e7e5e5] h-screen w-screen overflow-hidden flex flex-col font-sans selection:bg-[#adc6ff]/30">
-      <NavBar items={NAV_ITEMS} activeTab={activeTab} setActiveTab={setActiveTab} />
-
-      <div className="pt-20 px-8 flex-1 flex gap-10 overflow-hidden">
-        {activeTab === "Home" && (
-          <HomeSection
-            watchStatus={watchStatus}
-            logs={logs}
-            setLogs={setLogs}
-            activeFolders={folders}
-            setActiveFolders={setFolders}
-          />
-        )}
-        {activeTab === "Chat" && <ChatSection activeChatId={activeChatId} setActiveChatId={setActiveChatId} />}
-        {activeTab === "Work" && <WorkSection />}
-        {activeTab === "DB" && <DbSection onOpenChat={openChat} onChatDeleted={forgetChat} />}
-        {activeTab === "Settings" && <SettingsSection />}
-      </div>
+    <div className="flex h-screen">
+      <Sidebar
+        current={screen}
+        onChange={setScreen}
+        filingLabel={FILING_LABELS[provider ? filing.status : "paused"]}
+        providerLabel={provider ? `Using ${provider.runsLocally ? "a local model" : provider.label}` : "No AI set up"}
+      />
+      <main className="min-w-0 flex-1 overflow-y-auto px-[clamp(16px,3.6vw,52px)] pt-8 pb-12">
+        <div className="mx-auto max-w-235">
+          {screen === "inbox" && <Inbox filing={filing} provider={provider} onOpenSettings={openSettings} />}
+          {screen === "files" && <Files filing={filing} />}
+          {screen === "ask" && <Ask provider={provider} onOpenSettings={openSettings} />}
+          {screen === "projects" && <Projects provider={provider} onOpenSettings={openSettings} />}
+          {screen === "settings" && <Settings filing={filing} />}
+        </div>
+      </main>
     </div>
   );
 }
-
-export default App;

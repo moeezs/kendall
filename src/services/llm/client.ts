@@ -17,26 +17,48 @@ export async function maxRequestTokens(): Promise<number> {
   return (await requireProvider()).maxRequestTokens;
 }
 
-async function retryWhenLimited<T>(request: () => Promise<T>): Promise<T> {
+export interface WaitControl {
+  /** Stops before the next request, or during a wait. */
+  signal?: AbortSignal;
+  /** Called with the wait when the service is rate limiting, and with nothing when the wait is over. */
+  onWait?: (ms?: number) => void;
+}
+
+function sleep(ms: number, signal?: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener("abort", () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    });
+  });
+}
+
+async function retryWhenLimited<T>(request: () => Promise<T>, { signal, onWait }: WaitControl): Promise<T> {
   for (let attempt = 1; ; attempt++) {
+    signal?.throwIfAborted();
     try {
       return await request();
     } catch (err) {
       if (!(err instanceof RateLimitError)) throw err;
       const wait = err.waitMs ?? 5_000 * attempt;
-      if (attempt >= MAX_TRIES || wait > MAX_WAIT_MS) throw new Error(`${err.message} Try again later.`);
-      await new Promise((resolve) => setTimeout(resolve, wait));
+      if (attempt >= MAX_TRIES || wait > MAX_WAIT_MS) {
+        throw new RateLimitError(`${err.message} Try again later.`, wait);
+      }
+      onWait?.(wait);
+      await sleep(wait, signal);
+      onWait?.();
     }
   }
 }
 
 /** Sends a request to the provider and model chosen for this job. */
-export async function chat(job: Job, request: ChatRequest): Promise<ChatResult> {
+export async function chat(job: Job, request: ChatRequest, control: WaitControl = {}): Promise<ChatResult> {
   const provider = await requireProvider();
   const model = await getModel(provider, job);
   const config = await getConfig(provider);
 
-  const result = await retryWhenLimited(() => provider.chat(request, model, config));
+  const result = await retryWhenLimited(() => provider.chat(request, model, config), control);
   const withoutThinking = result.text.replace(/^\s*<think>[\s\S]*?<\/think>/i, "");
   const text = withoutThinking.trim();
   if (!text) throw new Error(`${provider.label} sent an empty answer. Try again.`);
