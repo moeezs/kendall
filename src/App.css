@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@source not "../landing";
 
 @theme {
   --default-font-family: Inter, Avenir, Helvetica, Arial, sans-serif;

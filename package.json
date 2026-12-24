@@ -7,6 +7,8 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
+    "landing": "vite landing",
+    "landing:build": "vite build landing",
     "tauri": "tauri",
     "test": "vitest run src"
   },
