@@ -104,13 +104,6 @@ npm run tauri dev
 npm run tauri build
 ```
 
-The landing page is a separate small site in `landing/`:
-
-```bash
-npm run landing        # preview at http://localhost:1430
-npm run landing:build  # builds landing/dist
-```
-
 > **Note:** The `.env` file is no longer required — all settings are configured through the onboarding wizard or the Settings tab in the app.
 
 ---
