@@ -1,6 +1,6 @@
-import { REPO_URL, type Release } from "../useRelease";
+import { REPO_URL } from "../useRelease";
 import { SleepingCabinet } from "./Cabinet";
-import { DownloadLink } from "./DownloadLink";
+import { DownloadLink, type DownloadProps } from "./DownloadLink";
 
 const LINKS = [
   { label: "Source code", url: REPO_URL },
@@ -8,14 +8,14 @@ const LINKS = [
   { label: "Report a problem", url: `${REPO_URL}/issues` },
 ];
 
-export function Footer({ release }: { release: Release }) {
+export function Footer({ release, onDownload }: DownloadProps) {
   return (
     <footer className="overflow-hidden bg-wood-dark text-white">
       <div className="mx-auto flex max-w-page items-end justify-between gap-10 px-gutter pt-20 max-md:flex-col max-md:items-start">
         <div className="pb-19 max-md:pb-17.5">
           <h2 className="font-display text-title text-balance">Your Downloads folder called</h2>
           <p className="mt-2.5 mb-6 text-xl/[1.55]">It would like some help.</p>
-          <DownloadLink release={release} />
+          <DownloadLink release={release} onDownload={onDownload} />
         </div>
         <SleepingCabinet />
       </div>

@@ -2,14 +2,13 @@ import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { centerOf, prefersLessMotion, wait, type Point } from "../motion";
 import { useIsPhone } from "../useIsPhone";
 import { useOnScreen } from "../useOnScreen";
-import type { Release } from "../useRelease";
 import { Cabinet } from "./Cabinet";
-import { DownloadLink } from "./DownloadLink";
+import { DownloadLink, type DownloadProps } from "./DownloadLink";
 import { Nav } from "./Nav";
 import { flyIntoDrawer, Paper } from "./Paper";
 import { PAPERS, type PaperInfo } from "./papers";
 
-export function Hero({ release }: { release: Release }) {
+export function Hero({ release, onDownload }: DownloadProps) {
   const stage = useRef<HTMLDivElement>(null);
   const cabinet = useRef<HTMLDivElement>(null);
   const hasShownDragHint = useRef(false);
@@ -126,7 +125,7 @@ export function Hero({ release }: { release: Release }) {
           A free Mac app that reads each file, puts it in the right folder, and finds it again when you ask. Bring your
           own API key, or run it locally.
         </p>
-        <DownloadLink release={release} />
+        <DownloadLink release={release} onDownload={onDownload} />
         <small className="mt-4.5 block text-[15px] text-[#d8c5b4]">{release.note}</small>
       </div>
 
