@@ -27,15 +27,14 @@ export class RateLimitError extends Error {
   }
 }
 
-/** An input shown in Settings, such as an API key. */
+/** A saved value such as an API key, shown in Settings unless hidden. */
 interface ProviderField {
   key: string;
   label: string;
   secret?: boolean;
+  hidden?: boolean;
   defaultValue?: string;
   placeholder?: string;
-  help: string;
-  link: { label: string; url: string };
 }
 
 export type ProviderConfig = Record<string, string>;
@@ -50,6 +49,13 @@ export interface Provider {
   description: string;
   runsLocally: boolean;
   fields: ProviderField[];
+  /** What is sent where, shown in Settings with the link. */
+  note: string;
+  link: { label: string; url: string };
+  /** Shown when a local service doesn't answer. */
+  offline?: { title: string; detail: string };
+  /** Where to find models to download. */
+  modelsUrl?: string;
   defaultModels: Record<Job, string>;
   /** Question and answer together. */
   maxRequestTokens: number;

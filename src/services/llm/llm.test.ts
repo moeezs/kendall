@@ -78,7 +78,7 @@ describe.each(PROVIDERS)("$label", (provider) => {
   });
 
   it.each([
-    [401, "didn't accept this API key"],
+    [401, "didn't accept this key"],
     [404, "doesn't have this model"],
     [413, "too much text"],
     [500, "having problems"],

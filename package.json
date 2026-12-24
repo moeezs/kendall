@@ -7,10 +7,13 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
+    "landing": "vite landing",
+    "landing:build": "vite build landing",
     "tauri": "tauri",
     "test": "vitest run src"
   },
   "dependencies": {
+    "@fontsource-variable/hanken-grotesk": "^5.3.1",
     "@huggingface/transformers": "^4.0.0",
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-dialog": "~2.6.0",
@@ -18,9 +21,7 @@
     "@tauri-apps/plugin-opener": "^2",
     "@tauri-apps/plugin-sql": "^2.3.2",
     "docx": "^9.6.1",
-    "framer-motion": "^12.38.0",
     "jspdf": "^4.2.1",
-    "lucide-react": "^1.7.0",
     "mammoth": "^1.12.0",
     "pdfjs-dist": "^5.6.205",
     "react": "^19.1.0",

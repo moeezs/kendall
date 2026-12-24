@@ -14,11 +14,11 @@ Built with Tauri, React, TypeScript, and Rust. Runs entirely on macOS.
 - [Setup](#setup)
   - [Desktop App](#desktop-app)
 - [Auto-Sort (Dump Folder)](#auto-sort-dump-folder)
-- [Chat — Ask Your Files](#chat--ask-your-files)
-- [Work — Projects & Document Generation](#work--projects--document-generation)
+- [Files](#files)
+- [Ask](#ask)
+- [Projects](#projects)
 - [Telegram Bot](#telegram-bot)
-- [Settings — AI Providers & Models](#settings--ai-providers--models)
-- [Database (DB Tab)](#database-db-tab)
+- [Settings](#settings)
 - [Supported File Types](#supported-file-types)
 - [Tech Stack](#tech-stack)
 
@@ -34,7 +34,7 @@ Creates a new project via the Telegram bot and asks it to generate a PDF of an e
 
 ### Desktop App — Auto-sort files and query the chat
 
-Sorts files into the right folders automatically, then asks the Chat tab when an assignment is due.
+Sorts files into the right folders automatically, then asks in the chat when an assignment is due.
 
 <video src="https://media.githubusercontent.com/media/moeezs/kendall/main/demos/kendall-app-demo.mp4" controls width="100%"></video>
 
@@ -42,13 +42,14 @@ Sorts files into the right folders automatically, then asks the Chat tab when an
 
 ## Features
 
-| Feature               | Description                                                                                                                     |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| **Auto-Sort**         | Drop files into `~/Desktop/kendall/Dump`. They are read, understood, and moved to the right folder automatically.               |
-| **RAG Chat**          | Ask natural language questions across all indexed documents. Sources are cited and clickable.                                   |
-| **Projects**          | Group files into projects. Generate full documents (reports, proposals, summaries) from linked files. Export as PDF or DOCX.    |
-| **Local or Cloud AI** | Bring your own Groq API key, or run a model on your Mac with Ollama.                                                                |
-| **Local Storage**     | Files, index and chats are stored on your Mac. With Groq, file names and excerpts are sent to it. With Ollama, they are not.    |
+| Feature               | Description                                                                                                                  |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| **Auto-Sort**         | Drop files into `~/Desktop/kendall/Dump`. They are read, understood, and moved to the right folder automatically.            |
+| **Undo**              | Every move is listed in the Inbox and can be undone. Kendall asks you when it is unsure.                                     |
+| **Ask**               | Ask questions about your files. Each answer shows the file, page and passage it came from.                                   |
+| **Projects**          | Group files into projects. Generate full documents (reports, proposals, summaries) from linked files. Export as PDF or DOCX. |
+| **Local or Cloud AI** | Bring your own Groq API key, or run a model on your Mac with Ollama.                                                         |
+| **Local Storage**     | Files, index and chats are stored on your Mac. With Groq, file names and excerpts are sent to it. With Ollama, they are not. |
 
 ---
 
@@ -64,10 +65,10 @@ Sorts files into the right folders automatically, then asks the Chat tab when an
 └── [your custom folders]
 ```
 
-1. **Files land in `Dump/`** → Kendall reads the content, generates a local embedding, and asks an AI to pick the right destination folder → file is moved automatically.
-2. **All indexed files** live in a local SQLite database with their content and vector embeddings, ready to be searched.
-3. **Chat** uses cosine similarity over those embeddings to find relevant documents, then passes context to the AI to synthesise an answer.
-4. **Work** lets you cherry-pick files into a project and generate a polished document from them.
+1. **Files land in `Dump/`** → Kendall reads the text and asks your AI which folder fits → the file is moved, or Kendall asks you if it is unsure.
+2. **Every filed document** is split into passages, stored in a local SQLite database with their embeddings.
+3. **Ask** finds the passages closest to your question and gives them to the AI to answer from.
+4. **Projects** group files and write documents from them.
 
 ---
 
@@ -85,7 +86,7 @@ On first launch, the **onboarding wizard** will guide you through:
 
 1. **Choosing your Kendall home directory** (default: `~/Desktop/kendall`)
 2. **Setting up AI**: a [Groq](https://console.groq.com/keys) API key, or [Ollama](https://ollama.com/download) with a downloaded model
-3. Done — Kendall creates the folder structure and starts watching your Dump folder
+3. **Trying it with one file**
 
 ### Build from Source
 
@@ -104,75 +105,51 @@ npm run tauri dev
 npm run tauri build
 ```
 
-> **Note:** The `.env` file is no longer required — all settings are configured through the onboarding wizard or the Settings tab in the app.
+The landing page is a separate small site in `landing/`:
+
+```bash
+npm run landing        # preview at http://localhost:1430
+npm run landing:build  # builds landing/dist
+```
+
+> **Note:** The `.env` file is no longer required — all settings are configured in the app.
 
 ---
 
 ## Auto-Sort (Dump Folder)
 
-Drop any file into `~/Desktop/kendall/Dump/` and Kendall handles the rest.
+Drag files into the **Inbox**, or save them to `~/Desktop/kendall/Dump/`. Dragged files are copied, so the original stays where it was.
 
-**What happens:**
+1. Kendall waits for the file to finish copying, then reads its text.
+2. Your AI picks one of your folders.
+3. The file is moved and listed under **Filed today**, where you can undo it. A file with the same name is never overwritten.
+4. Its text is saved for search, using `Xenova/all-MiniLM-L6-v2` on your Mac.
 
-1. The file watcher detects the new file.
-2. Kendall extracts the text content (PDF, DOCX, image OCR, plain text).
-3. A local AI embedding is generated using `Xenova/all-MiniLM-L6-v2` (runs entirely in-process, no network call).
-4. The file record and embedding are saved to the local SQLite database.
-5. Your AI picks the best destination from your existing folders — in batches for efficiency.
-6. The file is moved to the correct folder. A log entry appears on the Home tab.
-
-Files that don't clearly fit any folder go to `Misc/`. You can create new folders from the Home tab and they immediately become valid sorting targets.
+If the AI isn't sure, the file waits under **Needs your choice**. Files that fit no folder go to `Misc/`.
 
 ---
 
-## Chat — Ask Your Files
+## Files
 
-The **Chat** tab is a full RAG (Retrieval-Augmented Generation) interface against all indexed files on your system.
-
-**How it works:**
-
-- Your query is turned into a vector embedding using the same local model.
-- Cosine similarity is computed against every indexed file's stored embedding.
-- The top matching files (score > 0.25) are injected as context.
-- Your AI generates a grounded answer citing only the files it actually used.
-- **Sources are shown below each response** — click any source chip to reveal the file in Finder.
-
-**Conversation memory:** The last 10 messages are included as chat history, so you can ask follow-up questions naturally. All chat history is persisted in SQLite and loads back when you reopen a conversation.
+Everything Kendall has read. Search by name or folder, open a file, or make a new folder for Kendall to file into.
 
 ---
 
-## Work — Projects & Document Generation
+## Ask
 
-The **Work** tab is for structured, document-based workflows.
+Ask a question and Kendall answers from the passages in your files that match it best. Each answer shows where it came from, with the file, page and passage. Follow-up questions work, and past chats are saved on your Mac.
 
-### Projects
+---
 
-- Create a named project — a matching folder is created at `~/Desktop/kendall/Projects/<name>/`.
-- Link any indexed file to the project from the file picker.
-- Remove files from the project at any time.
+## Projects
 
-### Document Generation
+A project groups files you want to write from. Its folder is `~/Desktop/kendall/Projects/<name>/`.
 
-With files linked, describe what you want:
+- **Write**: say what you need. Kendall makes an outline, then writes each section from your files. The draft is saved as each section finishes.
+- **Revise**: ask for a change, such as "Make the introduction shorter". Earlier versions are kept.
+- **Export**: save as Word or PDF in the project folder. PDF export supports Latin text only, so use Word for other scripts.
 
-> _"Write a comprehensive proposal based on the linked research"_
-> _"Create an executive summary from these quarterly reports"_
-> _"Draft a technical spec that covers all my notes"_
-
-The AI reads every linked file's content, reasons over it, and produces a full structured document. Agent steps are shown live as it works.
-
-### Revisions
-
-Once a document is generated, ask for changes:
-
-> _"Make the introduction shorter"_
-> _"Add a budget section at the end"_
-> _"Change the tone to be more formal"_
-
-### Export
-
-- **PDF** — exported and saved to the project folder.
-- **DOCX** — proper Word document with headings and formatting.
+Deleting a project moves its folder to the Trash. Your original files stay where they are.
 
 ---
 
@@ -182,15 +159,15 @@ Coming in a later release, with a guided setup.
 
 ---
 
-## Settings — AI Providers & Models
+## Settings
 
 Choose Groq or a local model in Settings. Each job can use its own model:
 
-| Job         | What it's for                              |
-| ----------- | ------------------------------------------ |
+| Job         | What it's for                               |
+| ----------- | ------------------------------------------- |
 | **Filing**  | Choosing a folder for files dropped in Dump |
-| **Answers** | Questions in the Chat tab                  |
-| **Drafts**  | Writing and changing documents             |
+| **Ask**     | Questions about your files                  |
+| **Writing** | Writing and changing documents              |
 
 If the AI can't be reached or its limit is used up, new files wait in Dump and Kendall tries again by itself.
 
@@ -198,20 +175,14 @@ Adding another provider takes one file. See `src/services/llm/types.ts`.
 
 ---
 
-## Database (DB Tab)
-
-The **DB** tab shows every file Kendall has indexed — path, filename, and when it was added. This is a read-only view of the local SQLite database (`kendall.db`), stored in the standard Tauri app data directory.
-
----
-
 ## Supported File Types
 
-| Type                            | How it's parsed                                                           |
-| ------------------------------- | ------------------------------------------------------------------------- |
-| PDF                             | `pdfjs-dist` — full text extraction with layout-aware line reconstruction |
-| DOCX                            | `mammoth` — structured Word document parsing                              |
-| Images (PNG, JPG, JPEG)         | `tesseract.js` — OCR runs locally in-process                              |
-| Plain text (TXT, MD, CSV, etc.) | Direct read                                                               |
+| Type                    | How it's parsed                                                           |
+| ----------------------- | ------------------------------------------------------------------------- |
+| PDF                     | `pdfjs-dist` — full text extraction with layout-aware line reconstruction |
+| DOCX                    | `mammoth` — structured Word document parsing                              |
+| Images (PNG, JPG, JPEG) | `tesseract.js` — OCR runs locally in-process                              |
+| Plain text (TXT, MD)    | Direct read                                                               |
 
 ---
 

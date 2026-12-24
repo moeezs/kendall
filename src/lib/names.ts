@@ -10,10 +10,3 @@ export function nameProblem(name: string): string | null {
 }
 
 export const RESERVED_FOLDERS = ["Dump", "Projects", "Kendall"];
-
-/** Maps a folder suggested by the AI to a real one. Anything unknown goes to Misc. */
-export function pickFolder(suggested: unknown, folders: string[]): string {
-  if (typeof suggested !== "string") return "Misc";
-  const key = suggested.trim().normalize("NFC").toLowerCase();
-  return folders.find((folder) => folder.normalize("NFC").toLowerCase() === key) ?? "Misc";
-}

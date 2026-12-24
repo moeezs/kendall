@@ -13,3 +13,18 @@ export function moveIntoFolder(source: string, folder: string): Promise<string> 
 export function trashProject(name: string): Promise<void> {
   return invoke("trash_project", { name });
 }
+
+/** Copies a file into Dump and leaves the original where it is. Returns the new path. */
+export function copyIntoDump(source: string): Promise<string> {
+  return invoke("copy_into_dump", { source });
+}
+
+/** Moves a filed file back into Dump. Returns the new path. */
+export function returnToDump(source: string): Promise<string> {
+  return invoke("return_to_dump", { source });
+}
+
+/** Moves the whole Kendall folder into `parent`. Returns its new path. */
+export function moveKendallHome(parent: string): Promise<string> {
+  return invoke("move_kendall_home", { parent });
+}

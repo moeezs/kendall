@@ -54,6 +54,34 @@ pub fn move_into_folder(
 }
 
 #[tauri::command(async)]
+pub fn copy_into_dump(state: State<KendallHome>, source: PathBuf) -> Result<PathBuf, String> {
+    copy_to_dump(&state.get()?, &source)
+}
+
+#[tauri::command(async)]
+pub fn return_to_dump(state: State<KendallHome>, source: PathBuf) -> Result<PathBuf, String> {
+    move_back_to_dump(&state.get()?, &source)
+}
+
+#[tauri::command(async)]
+pub fn move_kendall_home(
+    app: AppHandle,
+    state: State<KendallHome>,
+    parent: PathBuf,
+) -> Result<PathBuf, String> {
+    let old = state.get()?;
+    let new = move_home(&old, &parent)?;
+    if let Err(e) = app.fs_scope().allow_directory(&new, true) {
+        fs::rename(&new, &old).map_err(|_| {
+            format!("Your files are now in {}, but Kendall can't open them.", new.display())
+        })?;
+        return Err(format!("Kendall can't use that place, so nothing was moved. {e}"));
+    }
+    *state.0.lock().unwrap() = Some(new.clone());
+    Ok(new)
+}
+
+#[tauri::command(async)]
 pub fn trash_project(state: State<KendallHome>, name: String) -> Result<(), String> {
     check_name(&name)?;
     let folder = state.get()?.join("Projects").join(name);
@@ -87,13 +115,82 @@ fn move_from_dump(home: &Path, source: &Path, folder: &str) -> Result<PathBuf, S
     }
     let target = home.join(folder);
     fs::create_dir_all(&target).map_err(|e| format!("Can't create {folder}: {e}"))?;
+    move_to_free_name(source, &target, source).map_err(|e| e.to_string())
+}
 
-    let destination = reserve_path(&target, source).map_err(|e| e.to_string())?;
+/// Moves `source` into `folder`, naming it after `named` or a numbered version of that name.
+fn move_to_free_name(source: &Path, folder: &Path, named: &Path) -> io::Result<PathBuf> {
+    let destination = reserve_path(folder, named)?;
     if let Err(e) = fs::rename(source, &destination) {
         let _ = fs::remove_file(&destination);
-        return Err(e.to_string());
+        return Err(e);
     }
     Ok(destination)
+}
+
+fn copy_to_dump(home: &Path, source: &Path) -> Result<PathBuf, String> {
+    let name = source.file_name().unwrap_or_default().to_string_lossy();
+    let failed = |e: io::Error| format!("Couldn't add {name}. {e}");
+    if !fs::symlink_metadata(source).map_err(failed)?.is_file() {
+        return Err(format!("{name} isn't a file, so it can't be added."));
+    }
+    if name.starts_with('.') {
+        return Err(format!("{name} is a hidden file, so it can't be added."));
+    }
+    let dump = home.join("Dump");
+    let real_dump = fs::canonicalize(&dump).map_err(failed)?;
+    if fs::canonicalize(source).map_err(failed)?.starts_with(real_dump) {
+        return Err(format!("{name} is already in Dump."));
+    }
+
+    // The sorter ignores hidden names, so it never reads a half-copied file.
+    let hidden = reserve_path(&dump, Path::new(&format!(".{name}"))).map_err(failed)?;
+    let copied = fs::copy(source, &hidden).and_then(|_| move_to_free_name(&hidden, &dump, source));
+    if copied.is_err() {
+        let _ = fs::remove_file(&hidden);
+    }
+    copied.map_err(failed)
+}
+
+fn move_back_to_dump(home: &Path, source: &Path) -> Result<PathBuf, String> {
+    let is_filed = source.parent().is_some_and(|folder| {
+        folder.parent() == Some(home)
+            && folder
+                .file_name()
+                .is_some_and(|name| !name.eq_ignore_ascii_case("Dump"))
+    });
+    let name = source.file_name().unwrap_or_default().to_string_lossy();
+    if !is_filed || !source.is_file() {
+        return Err(format!("{name} is no longer where Kendall filed it."));
+    }
+    let dump = home.join("Dump");
+    fs::create_dir_all(&dump)
+        .and_then(|_| move_to_free_name(source, &dump, source))
+        .map_err(|e| format!("Couldn't move {name} back to Dump. {e}"))
+}
+
+fn move_home(old: &Path, parent: &Path) -> Result<PathBuf, String> {
+    let name = old.file_name().ok_or("The Kendall folder can't be moved.")?;
+    let new = parent.join(name);
+    let failed = |e: io::Error| format!("Couldn't move the Kendall folder, so nothing changed. {e}");
+    let real_old = fs::canonicalize(old).map_err(failed)?;
+    if fs::canonicalize(parent).map_err(failed)?.starts_with(real_old) {
+        return Err("Choose a place outside the Kendall folder.".into());
+    }
+    if new.symlink_metadata().is_ok() {
+        return Err(format!(
+            "There is already something called {} there. Choose another place.",
+            name.to_string_lossy()
+        ));
+    }
+    fs::rename(old, &new).map_err(|e| {
+        if e.kind() == io::ErrorKind::CrossesDevices {
+            "That place is on another disk. Choose one on the same disk.".into()
+        } else {
+            failed(e)
+        }
+    })?;
+    Ok(new)
 }
 
 /// "bill.pdf" becomes "bill (2).pdf" if the folder already has a "bill.pdf". An empty file holds the
@@ -240,5 +337,109 @@ mod tests {
         assert!(create_home(&user, &user).is_err());
         assert!(create_home(root.path(), &user).is_err());
         assert!(create_home(Path::new("/"), &user).is_err());
+    }
+
+    #[test]
+    fn copies_into_dump_without_replacing_or_taking_the_original() {
+        let home = setup();
+        let outside = TempDir::new().unwrap();
+        let source = outside.path().join("a.pdf");
+        fs::write(&source, "new").unwrap();
+        drop_file(&home, "a.pdf", "old");
+
+        let copy = copy_to_dump(home.path(), &source).unwrap();
+        assert_eq!(copy, home.path().join("Dump/a (2).pdf"));
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "new");
+        assert_eq!(fs::read_to_string(home.path().join("Dump/a.pdf")).unwrap(), "old");
+        assert_eq!(fs::read_to_string(&source).unwrap(), "new");
+        assert_eq!(fs::read_dir(home.path().join("Dump")).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn only_copies_regular_files_from_outside_dump() {
+        let home = setup();
+        let outside = TempDir::new().unwrap();
+        let real = outside.path().join("real.txt");
+        fs::write(&real, "r").unwrap();
+        fs::write(outside.path().join(".secret"), "s").unwrap();
+        std::os::unix::fs::symlink(&real, outside.path().join("link.txt")).unwrap();
+        let inside = drop_file(&home, "in.txt", "i");
+        for source in [
+            outside.path().to_path_buf(),
+            outside.path().join("missing.txt"),
+            outside.path().join("link.txt"),
+            outside.path().join(".secret"),
+            inside,
+        ] {
+            assert!(copy_to_dump(home.path(), &source).is_err(), "{source:?}");
+        }
+        assert_eq!(fs::read_dir(home.path().join("Dump")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn returns_filed_files_to_dump() {
+        let home = setup();
+        drop_file(&home, "a.pdf", "waiting");
+        let work = home.path().join("Work");
+        fs::create_dir(&work).unwrap();
+        fs::write(work.join("a.pdf"), "filed").unwrap();
+
+        let back = move_back_to_dump(home.path(), &work.join("a.pdf")).unwrap();
+        assert_eq!(back, home.path().join("Dump/a (2).pdf"));
+        assert_eq!(fs::read_to_string(back).unwrap(), "filed");
+        assert!(!work.join("a.pdf").exists());
+    }
+
+    #[test]
+    fn only_returns_files_directly_inside_a_folder() {
+        let home = setup();
+        let deep = home.path().join("Projects/x");
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("a.txt"), "a").unwrap();
+        fs::write(home.path().join("root.txt"), "r").unwrap();
+        for source in [
+            drop_file(&home, "d.txt", "d"),
+            deep.join("a.txt"),
+            home.path().join("root.txt"),
+            home.path().join("Projects/../root.txt"),
+            home.path().join("Projects"),
+        ] {
+            assert!(move_back_to_dump(home.path(), &source).is_err(), "{source:?}");
+            assert!(source.exists());
+        }
+    }
+
+    #[test]
+    fn moves_the_whole_home_keeping_its_name() {
+        let root = TempDir::new().unwrap();
+        let old = root.path().join("kendall");
+        let parent = root.path().join("Documents");
+        fs::create_dir_all(old.join("Work")).unwrap();
+        fs::create_dir(&parent).unwrap();
+        fs::write(old.join("Work/a.txt"), "a").unwrap();
+
+        let new = move_home(&old, &parent).unwrap();
+        assert_eq!(new, parent.join("kendall"));
+        assert_eq!(fs::read_to_string(new.join("Work/a.txt")).unwrap(), "a");
+        assert!(!old.exists());
+    }
+
+    #[test]
+    fn refuses_to_move_the_home_onto_something_or_into_itself() {
+        let root = TempDir::new().unwrap();
+        let old = root.path().join("kendall");
+        fs::create_dir_all(old.join("Work")).unwrap();
+        let taken = root.path().join("taken");
+        fs::create_dir_all(taken.join("kendall")).unwrap();
+        for parent in [
+            old.clone(),
+            old.join("Work"),
+            taken,
+            root.path().to_path_buf(),
+            root.path().join("missing"),
+        ] {
+            assert!(move_home(&old, &parent).is_err(), "{parent:?}");
+            assert!(old.join("Work").exists());
+        }
     }
 }

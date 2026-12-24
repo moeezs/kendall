@@ -22,12 +22,17 @@ export const ollama: Provider = {
     {
       key: "url",
       label: "Ollama address",
+      hidden: true,
       defaultValue: DEFAULT_URL,
-      placeholder: DEFAULT_URL,
-      help: "Only change this if you moved Ollama.",
-      link: { label: "Get Ollama", url: "https://ollama.com/download" },
     },
   ],
+  note: "File text stays on this Mac.",
+  link: { label: "Get Ollama", url: "https://ollama.com/download" },
+  offline: {
+    title: "Kendall can't find Ollama",
+    detail: "Open Ollama, or install it if you haven't yet. Then check again.",
+  },
+  modelsUrl: "https://ollama.com/library",
   defaultModels: { sort: "llama3.1", chat: "llama3.1", documents: "llama3.1" },
   maxRequestTokens: CONTEXT_TOKENS,
 

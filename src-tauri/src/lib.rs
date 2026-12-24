@@ -11,6 +11,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             home::allow_kendall_home,
             home::move_into_folder,
+            home::copy_into_dump,
+            home::return_to_dump,
+            home::move_kendall_home,
             home::trash_project,
         ])
         .run(tauri::generate_context!())

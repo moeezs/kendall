@@ -19,7 +19,9 @@ async function extractPage(page: pdfjsLib.PDFPageProxy): Promise<string> {
   }
 }
 
-async function extractPdf(filePath: string): Promise<string> {
+type OnPage = (page: number, total: number) => void;
+
+async function extractPdf(filePath: string, onPage?: OnPage): Promise<string[]> {
   const loadingTask = pdfjsLib.getDocument({
     data: await readFile(filePath),
     useSystemFonts: true,
@@ -29,8 +31,11 @@ async function extractPdf(filePath: string): Promise<string> {
   try {
     const pdf = await loadingTask.promise;
     const pages: string[] = [];
-    for (let i = 1; i <= pdf.numPages; i++) pages.push(await extractPage(await pdf.getPage(i)));
-    return pages.join("\n");
+    for (let i = 1; i <= pdf.numPages; i++) {
+      onPage?.(i, pdf.numPages);
+      pages.push(await extractPage(await pdf.getPage(i)));
+    }
+    return pages;
   } finally {
     await loadingTask.destroy();
   }
@@ -48,26 +53,29 @@ async function extractImage(filePath: string): Promise<string> {
   return data.text;
 }
 
-function extractRawText(filePath: string): Promise<string> {
+async function extractRawPages(filePath: string, onPage?: OnPage): Promise<string[]> {
   switch (filePath.split(".").pop()?.toLowerCase()) {
     case "pdf":
-      return extractPdf(filePath);
+      return extractPdf(filePath, onPage);
     case "docx":
-      return extractDocx(filePath);
+      return [await extractDocx(filePath)];
     case "png":
     case "jpg":
     case "jpeg":
-      return extractImage(filePath);
+      return [await extractImage(filePath)];
     default:
-      return readTextFile(filePath);
+      return [await readTextFile(filePath)];
   }
 }
 
-export async function extractTextFromFile(filePath: string): Promise<string> {
-  const text = await extractRawText(filePath);
-  return text
+const tidy = (text: string) =>
+  text
     .split("\n")
     .map((line) => line.replace(/\s+/g, " ").trim())
     .filter(Boolean)
     .join("\n");
+
+/** One string per page, or a single one for files without pages. */
+export async function extractPages(filePath: string, onPage?: OnPage): Promise<string[]> {
+  return (await extractRawPages(filePath, onPage)).map(tidy);
 }
