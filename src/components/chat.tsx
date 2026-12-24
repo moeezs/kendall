@@ -3,13 +3,15 @@ import { askKendallOS } from "../services/rag";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { createChat, addMessage, getMessages } from "../services/database";
 import { describeError } from "../lib/errors";
-import kendallLogo from "../assets/kendall.png";
+import { getProvider } from "../services/llm";
+import kendallLogo from "../assets/kendall-eyes.svg";
 
 export function ChatSection({ activeChatId, setActiveChatId }: { activeChatId?: string | null, setActiveChatId?: (id: string | null) => void }) {
   const [query, setQuery] = useState("");
   const [messages, setMessages] = useState<{ role: "user" | "ai"; content: string; sources?: string[]; isError?: boolean }[]>([]);
   const [isTyping, setIsTyping] = useState(false);
   const [chatId, setChatId] = useState<string | null>(activeChatId || null);
+  const [runsLocally, setRunsLocally] = useState(false);
   const loadedChatIdRef = useRef<string | null>(null);
   const pendingRef = useRef(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -19,6 +21,10 @@ export function ChatSection({ activeChatId, setActiveChatId }: { activeChatId?: 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   };
+
+  useEffect(() => {
+    getProvider().then(p => setRunsLocally(p?.runsLocally ?? false)).catch(() => {});
+  }, []);
 
   useEffect(() => {
     scrollToBottom();
@@ -137,7 +143,7 @@ export function ChatSection({ activeChatId, setActiveChatId }: { activeChatId?: 
               ) : (
                 <div className="flex flex-col items-start gap-4">
                   <div className="flex items-center gap-2 mb-2">
-                    <img src={kendallLogo} alt="Kendall" className="w-6 h-6 rounded-full object-cover" />
+                    <img src={kendallLogo} alt="Kendall" className="w-6 h-6 rounded-md" />
                     <span className="text-xs font-semibold text-[#adc6ff]">Kendall</span>
                   </div>
                   
@@ -172,7 +178,7 @@ export function ChatSection({ activeChatId, setActiveChatId }: { activeChatId?: 
           {isTyping && (
              <div className="flex flex-col items-start gap-4">
                <div className="flex items-center gap-2 mb-2">
-                 <img src={kendallLogo} alt="Kendall" className="w-6 h-6 rounded-full object-cover animate-pulse" />
+                 <img src={kendallLogo} alt="Kendall" className="w-6 h-6 rounded-md animate-pulse" />
                  <span className="text-xs font-semibold text-[#adc6ff]">Kendall is thinking...</span>
                </div>
              </div>
@@ -226,7 +232,9 @@ export function ChatSection({ activeChatId, setActiveChatId }: { activeChatId?: 
           )}
         </div>
         <p className="text-center text-[10px] text-[#acabab] mt-3 opacity-60">
-          Your files and their index are stored on this Mac. Your question, recent messages in this chat and short excerpts from your files are sent to the AI provider.
+          {runsLocally
+            ? "Your files, their index and this chat stay on this Mac."
+            : "Your files and their index are stored on this Mac. Your question, recent messages in this chat and short excerpts from your files are sent to the AI provider."}
         </p>
       </div>
     </main>

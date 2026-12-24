@@ -43,6 +43,8 @@ export interface SortOptions {
   batchDelayMs?: number;
   maxBatch?: number;
   maxReads?: number;
+  /** How long to wait before trying again after an AI problem. */
+  retryMs?: number;
 }
 
 export interface SortQueue {
@@ -50,6 +52,8 @@ export interface SortQueue {
   add(path: string): void;
   /** Queues everything already in Dump. */
   scan(): Promise<void>;
+  /** Tries files again that were left because the AI couldn't be used. */
+  retry(): void;
   /** Cancels all waiting work. A file that is already being moved is still recorded. */
   stop(): void;
 }
@@ -82,7 +86,7 @@ export function toDumpPath(dumpPath: string, eventPath: string): string | null {
 }
 
 export function createSortQueue(deps: SortDeps, options: SortOptions = {}): SortQueue {
-  const { pollMs = 1000, stableChecks = 2, batchDelayMs = 3000, maxBatch = 20, maxReads = 3 } = options;
+  const { pollMs = 1000, stableChecks = 2, batchDelayMs = 3000, maxBatch = 20, maxReads = 3, retryMs = 120_000 } = options;
 
   let stopped = false;
   const timers = new Set<ReturnType<typeof setTimeout>>();
@@ -92,6 +96,10 @@ export function createSortQueue(deps: SortDeps, options: SortOptions = {}): Sort
   const active = new Map<string, boolean>();
   /** State of files deliberately left in Dump, so repeat events don't process them again. */
   const settled = new Map<string, string>();
+
+  /** Files left because of the AI, with the reason that was logged. */
+  const blocked = new Map<string, { path: string; reason: string }>();
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
 
   let ready: Item[] = [];
   let batches: Promise<void> = Promise.resolve();
@@ -162,7 +170,25 @@ export function createSortQueue(deps: SortDeps, options: SortOptions = {}): Sort
     release(item);
   }
 
+  /** Leaves a file because of the AI. It is tried again later, and logged only when the reason is new. */
+  function block(item: Item, reason: string) {
+    if (stopped) return;
+    if (blocked.get(item.key)?.reason === reason) settled.set(item.key, item.signature);
+    blocked.set(item.key, { path: item.path, reason });
+    leave(item, reason);
+  }
+
+  function retry() {
+    clearTimeout(retryTimer);
+    if (stopped) return;
+    for (const [key, { path }] of blocked) {
+      settled.delete(key);
+      add(path);
+    }
+  }
+
   function gone(item: Item, announced: boolean) {
+    blocked.delete(item.key);
     settled.delete(item.key);
     if (announced) {
       deps.log({ kind: "left", message: `${item.name} is no longer in Dump`, folder: "Dump" });
@@ -180,7 +206,7 @@ export function createSortQueue(deps: SortDeps, options: SortOptions = {}): Sort
 
     const ext = extension(item.name);
     const supported = SUPPORTED_EXTENSIONS.includes(ext);
-    if (supported) {
+    if (supported && !blocked.has(item.key)) {
       deps.log({ kind: "detected", message: `Detected new file: ${item.name}`, folder: "Dump" });
     }
 
@@ -246,7 +272,12 @@ export function createSortQueue(deps: SortDeps, options: SortOptions = {}): Sort
         folders,
       );
     } catch (err) {
-      return leaveAll(`the AI couldn't sort it. ${describeError(err)}`);
+      const reason = `the AI couldn't sort it. ${describeError(err)}`;
+      items.forEach((item) => block(item, reason));
+      clearTimeout(retryTimer);
+      const wait = (err as { retryAfterMs?: number } | null)?.retryAfterMs ?? 0;
+      retryTimer = setTimeout(retry, Math.max(retryMs, wait));
+      return;
     }
 
     for (let i = 0; i < items.length; i++) {
@@ -275,6 +306,7 @@ export function createSortQueue(deps: SortDeps, options: SortOptions = {}): Sort
 
     const finalPath = await deps.move(item.path, folder);
     settled.delete(item.key);
+    blocked.delete(item.key);
     release(item);
 
     const finalName = baseName(finalPath);
@@ -300,6 +332,7 @@ export function createSortQueue(deps: SortDeps, options: SortOptions = {}): Sort
 
   return {
     add,
+    retry,
     async scan() {
       try {
         const paths = await deps.listDump();
@@ -312,6 +345,7 @@ export function createSortQueue(deps: SortDeps, options: SortOptions = {}): Sort
     stop() {
       stopped = true;
       clearTimeout(batchTimer);
+      clearTimeout(retryTimer);
       timers.forEach(clearTimeout);
       timers.clear();
       ready = [];

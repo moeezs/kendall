@@ -86,6 +86,26 @@ describe("sort queue", () => {
     expect(t.messages()).toContain("b.txt stays in Dump: the AI couldn't sort it. No AI key is set up.");
   });
 
+  it("tries again after an AI problem without repeating itself in the log", async () => {
+    const t = setup(["a.txt"]);
+    const sort = t.deps.classify.getMockImplementation()!;
+    t.deps.classify.mockRejectedValue(new Error("offline"));
+    await t.queue.scan();
+    await settle();
+    const logged = t.messages().length;
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(t.deps.classify.mock.calls.length).toBeGreaterThan(2);
+    expect(t.messages()).toHaveLength(logged);
+
+    t.deps.classify.mockImplementation(sort);
+    t.queue.retry();
+    await settle();
+    expect(t.messages()).toContain("Moved a.txt to /Work");
+    const calls = t.deps.classify.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(t.deps.classify).toHaveBeenCalledTimes(calls);
+  });
+
   it("sends invented and reserved folders to Misc, and leaves files the AI skipped", async () => {
     const t = setup(["a.txt", "b.txt", "c.txt", "d.txt"]);
     t.deps.classify.mockResolvedValue(["Invented", "Projects", " work ", undefined]);

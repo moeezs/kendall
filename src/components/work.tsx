@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { writeFile, mkdir } from "@tauri-apps/plugin-fs";
 import { kendallPath } from "../lib/paths";
 import { nameProblem } from "../lib/names";
+import { TELEGRAM_BOT } from "../lib/features";
 import { getBotStatus, startBot, stopBot, trashProject, type BotStatus } from "../lib/native";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
@@ -102,6 +103,7 @@ export function WorkSection() {
 
   // Bot polling — the process lives in Rust, so this is always its real state
   useEffect(() => {
+    if (!TELEGRAM_BOT) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout>;
 
@@ -443,7 +445,7 @@ export function WorkSection() {
         </div>
 
         {/* Bot toggle — bottom of sidebar */}
-        <div className="shrink-0 mt-3 pt-3 pb-3 border-t border-[#474848]/20">
+        {TELEGRAM_BOT && <div className="shrink-0 mt-3 pt-3 pb-3 border-t border-[#474848]/20">
           {botProblem && (
             <p className="text-xs text-red-400 bg-red-500/10 px-3 py-2 rounded-lg mb-2">{botProblem}</p>
           )}
@@ -457,7 +459,7 @@ export function WorkSection() {
             <StatusDot status={botStatus} />
             <span className="text-[#acabab] truncate">{botLabel}</span>
           </button>
-        </div>
+        </div>}
       </aside>
 
       {/* ── Files Panel (visible when project active) ── */}

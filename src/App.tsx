@@ -10,6 +10,7 @@ import { createSortQueue, toDumpPath, type SortEvent } from "./services/sortQueu
 import { getKendallHome, getDumpPath, ensureKendallDirs } from "./lib/paths";
 import { moveIntoFolder } from "./lib/native";
 import { describeFileError } from "./lib/errors";
+import { onAIChanged } from "./services/llm";
 import { NavBar } from "@/components/ui/navbar";
 import { Home, MessageCircle, Briefcase, Database, Settings } from "lucide-react";
 import { HomeSection, type WatchStatus } from "@/components/home";
@@ -130,6 +131,8 @@ function App() {
       onMoved: refreshFolders,
     });
 
+    const stopListening = onAIChanged(() => queue.retry());
+
     const start = async () => {
       setWatchStatus("starting");
       try {
@@ -170,6 +173,7 @@ function App() {
     return () => {
       cancelled = true;
       queue.stop();
+      stopListening();
       try {
         unwatch?.();
       } catch (e) {
@@ -183,7 +187,7 @@ function App() {
     return (
       <div className="h-screen w-screen bg-[#18181b] flex items-center justify-center">
         <div className="flex flex-col items-center gap-4">
-          <img src="/tauri.svg" alt="Kendall" className="h-16 w-16" />
+          <img src="/kendall.svg" alt="Kendall" className="h-16 w-16" />
           <p className="text-[#acabab] text-sm animate-pulse">Loading...</p>
         </div>
       </div>
