@@ -29,7 +29,13 @@ export async function saveDocx(projectName: string, draft: Draft): Promise<strin
 }
 
 export function renderPdf(draft: Draft): ArrayBuffer {
-  const tidy = (text: string) => text.normalize("NFC").replace(/[\t\r]/g, " ");
+  // AI models like to use special hyphens and spaces, which these fonts lack.
+  const tidy = (text: string) =>
+    text
+      .normalize("NFC")
+      .replace(/[\u2010\u2011\u2212]/g, "-")
+      .replace(/[\t\r\u2000-\u200a\u202f]/g, " ")
+      .replace(/[\u200b\u2060\ufeff]/g, "");
   const sections = writtenSections(draft);
   const all = [draft.title, ...sections.flatMap((section) => [section.heading, section.text])];
   if (!all.every((text) => PDF_TEXT.test(tidy(text)))) {

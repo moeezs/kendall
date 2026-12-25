@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   setSetting: vi.fn(),
   keepRunning: vi.fn(),
   getProvider: vi.fn(),
+  chat: vi.fn(),
+  searchPassages: vi.fn(),
   askFiles: vi.fn(),
   getMessages: vi.fn(),
   saveQuestion: vi.fn(),
@@ -35,8 +37,8 @@ vi.mock("../chats", () => ({
   saveQuestion: mocks.saveQuestion,
   saveAnswer: mocks.saveAnswer,
 }));
-vi.mock("../files", () => ({ listFiles: async () => mocks.files }));
-vi.mock("../llm", () => ({ getProvider: mocks.getProvider }));
+vi.mock("../files", () => ({ listFiles: async () => mocks.files, searchPassages: mocks.searchPassages }));
+vi.mock("../llm", () => ({ getProvider: mocks.getProvider, chat: mocks.chat, parseJsonObject: JSON.parse }));
 vi.mock("../documents", () => ({ writeDocument: mocks.writeDocument, reviseDocument: vi.fn() }));
 vi.mock("../exportDocument", () => ({ saveDocx: mocks.saveDocx, renderPdf: mocks.renderPdf }));
 vi.mock("../projects", () => ({
@@ -94,6 +96,8 @@ beforeEach(async () => {
   mocks.setSetting.mockReset().mockImplementation(async (key, value) => void mocks.settings.set(key, value));
   mocks.keepRunning.mockReset().mockResolvedValue(undefined);
   mocks.getProvider.mockReset().mockResolvedValue({});
+  mocks.chat.mockReset().mockResolvedValue({ text: '{"action":"ask"}' });
+  mocks.searchPassages.mockReset().mockResolvedValue([]);
   mocks.askFiles.mockReset().mockResolvedValue({ answer: "No pets.", sources: [] });
   mocks.getMessages.mockReset().mockResolvedValue([]);
   mocks.saveQuestion.mockReset();
@@ -618,6 +622,67 @@ describe("what it does", () => {
   });
 });
 
+describe("requests in plain words", () => {
+  const means = (intent: object) => mocks.chat.mockResolvedValue({ text: JSON.stringify(intent) });
+  const askedFor = async (message: string) => {
+    server.push(text(message));
+    await pass();
+  };
+
+  it("sends the one file that fits, or asks which", async () => {
+    mocks.disk.set("/k/Home/lease.pdf", 10);
+    await startConnected();
+    means({ action: "send", details: "my lease" });
+    await askedFor("send me my lease");
+    expect(server.sent()).toEqual([expect.stringContaining("couldn't find that file")]);
+
+    mocks.searchPassages.mockResolvedValue([{ path: "/k/Home/lease.pdf" }, { path: "/k/Home/lease.pdf" }]);
+    await askedFor("send me my lease");
+    expect(server.files()).toEqual(["lease.pdf"]);
+
+    mocks.files.push({ id: 4, path: "/k/Home/old lease.docx", filename: "old lease.docx" });
+    mocks.searchPassages.mockResolvedValue(mocks.files);
+    await askedFor("send me my lease");
+    expect(server.sent()[1]).toBe("Which one should I send?");
+    expect(server.calls.filter((call) => call.params.reply_markup)[0].params.reply_markup).toContain("old lease.docx");
+
+    means({ action: "send", details: "Lease.pdf" });
+    await askedFor("lease.pdf please");
+    expect(server.files()).toEqual(["lease.pdf", "lease.pdf"]);
+  });
+
+  it("chats without searching, and takes an unusable answer as a question", async () => {
+    await startConnected();
+    means({ action: "talk", reply: "Hi! What do you need?" });
+    await askedFor("Hey?");
+    expect(server.sent()).toEqual(["Hi! What do you need?"]);
+    expect(mocks.askFiles).not.toHaveBeenCalled();
+
+    for (const answer of ["Sure!", "{}", '{"action":"talk"}']) {
+      mocks.chat.mockResolvedValue({ text: answer });
+      await askedFor("Pets?");
+    }
+    expect(mocks.askFiles).toHaveBeenCalledTimes(3);
+  });
+
+  it("writes what earlier messages asked for", async () => {
+    await startConnected();
+    mocks.getMessages.mockResolvedValue([
+      { role: "user", content: "Write an essay about bees" },
+      { role: "ai", content: "I can't." },
+    ]);
+    means({ action: "write", details: "An essay about bees" });
+    mocks.writeDocument.mockImplementation(async function* () {
+      yield { title: "Bees", sections: [{ heading: "Hives", text: "Busy." }] };
+    });
+    await askedFor("Create a pdf and send it to me");
+    expect(mocks.chat.mock.calls[0][1].messages[1].content).toContain("Write an essay about bees");
+    expect(mocks.writeDocument.mock.calls[0][0]).toBe("An essay about bees");
+    expect(server.files()).toEqual(["Lease.docx", "Lease.pdf"]);
+    expect(mocks.saveAnswer.mock.calls[0][1]).toContain("“Bees” is ready.");
+  });
+});
+
 describe("/write", () => {
   const plan = { title: "Lease", sections: [{ heading: "Pets", text: "" }] };
   const done = { title: "Lease", sections: [{ heading: "Pets", text: "None." }] };
@@ -647,6 +712,7 @@ describe("/write", () => {
     server.push(text("/write my lease"));
     await pass();
     expect(server.files().slice(2)).toEqual(["Lease.docx"]);
+    expect(server.sent().slice(-1)[0]).toContain("only a Word file");
   });
 
   it("says where the unfinished draft is when writing fails", async () => {
@@ -656,7 +722,7 @@ describe("/write", () => {
     writes(failed);
     server.push(text("/write my lease"));
     await pass();
-    expect(server.sent()[0]).toMatch(/Groq is busy\.[\s\S]*under “Lease”/);
+    expect(server.sent()[1]).toMatch(/Groq is busy\.[\s\S]*under “Lease”/);
     expect(server.files()).toEqual([]);
   });
 
