@@ -79,7 +79,7 @@ You can switch at any time in Settings, and use a different model for filing, as
 - **Files that fit no folder** go to `Misc`. Add folders from the Files screen.
 - **PDF export** supports Latin text only. Use Word for other scripts.
 - **Deleting a project** moves its folder to the Trash. The files you added to it stay where they are.
-- **Telegram bot:** coming in a later release.
+- **Telegram bot:** ask questions, send files and get documents from your phone. Set it up in Settings. Messages pass through Telegram, and the bot answers while Kendall is open.
 
 </details>
 
@@ -113,8 +113,8 @@ npm run tauri dev
 | Reading files | PDF.js, Mammoth and Tesseract.js                            |
 | Exports       | jsPDF and docx                                              |
 
-- `src/screens` has one file or folder per screen, and `src/services` has the filing, search and writing.
-- `src-tauri` moves files safely, `landing` is the website, and `server` is the Telegram bot.
+- `src/screens` has one file or folder per screen, and `src/services` has the filing, search, writing and Telegram bot.
+- `src-tauri` moves files safely, and `landing` is the website.
 - Adding an AI provider takes one file in `src/services/llm/providers` and one line in `registry.ts`.
 
 </details>

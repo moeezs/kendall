@@ -123,7 +123,7 @@ export function Row({ icon, name, detail, children }: RowProps) {
       {icon && <IconTile name={icon} />}
       <div className="min-w-0 flex-[1_1_210px]">
         <div className="font-semibold wrap-anywhere">{name}</div>
-        <div className="text-small text-muted">{detail}</div>
+        <div className="text-small text-muted wrap-anywhere">{detail}</div>
       </div>
       {children}
     </div>

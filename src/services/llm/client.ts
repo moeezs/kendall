@@ -1,3 +1,4 @@
+import { sleep } from "../../lib/abort";
 import { getConfig, getModel, getProvider } from "./config";
 import { RateLimitError, type ChatRequest, type ChatResult, type Job, type Provider } from "./types";
 
@@ -22,16 +23,6 @@ export interface WaitControl {
   signal?: AbortSignal;
   /** Called with the wait when the service is rate limiting, and with nothing when the wait is over. */
   onWait?: (ms?: number) => void;
-}
-
-function sleep(ms: number, signal?: AbortSignal) {
-  return new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(resolve, ms);
-    signal?.addEventListener("abort", () => {
-      clearTimeout(timer);
-      reject(signal.reason);
-    });
-  });
 }
 
 async function retryWhenLimited<T>(request: () => Promise<T>, { signal, onWait }: WaitControl): Promise<T> {

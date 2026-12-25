@@ -1,6 +1,6 @@
 import { mkdir } from "@tauri-apps/plugin-fs";
 import { parseSavedDate } from "../lib/dates";
-import { nameProblem } from "../lib/names";
+import { nameProblem, safeName } from "../lib/names";
 import { trashProject } from "../lib/native";
 import { kendallPath } from "../lib/paths";
 import { execute, select } from "./database";
@@ -46,6 +46,16 @@ export async function createProject(name: string): Promise<Project> {
   await mkdir(await kendallPath("Projects", project.name), { recursive: true });
   await execute("INSERT INTO projects (id, name) VALUES ($1, $2)", [project.id, project.name]);
   return project;
+}
+
+/** Makes the title a valid name, with a number if it is taken. */
+export async function createProjectFor(title: string): Promise<Project> {
+  const projects = await listProjects();
+  let name = safeName(title);
+  for (let number = 2; projects.some((other) => isSameName(other.name, name)); number++) {
+    name = `${safeName(title)} (${number})`;
+  }
+  return createProject(name);
 }
 
 /** Why deleting the project must leave the disk alone, if it must. */

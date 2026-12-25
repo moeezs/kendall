@@ -23,7 +23,3 @@ dist-ssr
 *.sln
 *.sw?
 .env
-
-# WhatsApp server
-server/.env
-server/node_modules

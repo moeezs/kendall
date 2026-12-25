@@ -10,6 +10,11 @@ export function moveIntoFolder(source: string, folder: string): Promise<string> 
   return invoke("move_into_folder", { source, folder });
 }
 
+/** While on, closing the window hides it and Kendall stays in the menu bar. */
+export function keepRunning(on: boolean): Promise<void> {
+  return invoke("keep_running", { on });
+}
+
 export function trashProject(name: string): Promise<void> {
   return invoke("trash_project", { name });
 }
