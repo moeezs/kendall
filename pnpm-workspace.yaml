@@ -1,0 +1,8 @@
+# esbuild needs its install script. The others only print messages or set up Node-only binaries the app does not use.
+allowBuilds:
+  core-js: false
+  esbuild: true
+  onnxruntime-node: false
+  protobufjs: false
+  sharp: false
+  tesseract.js: false

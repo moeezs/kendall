@@ -101,20 +101,20 @@ You can switch at any time in Settings, and use a different model for filing, as
 
 ## Build it yourself
 
-You need Node.js, Rust and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for macOS.
+You need Node.js, [pnpm](https://pnpm.io/installation), Rust and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for macOS.
 
 ```bash
 git clone https://github.com/moeezs/kendall.git
 cd kendall
-npm install
-npm run tauri dev
+pnpm install
+pnpm tauri dev
 ```
 
 | Command               | What it does                                  |
 | --------------------- | --------------------------------------------- |
-| `npm run tauri build` | Builds the app and its installer              |
-| `npm test`            | Runs the app's tests                          |
-| `npm run landing`     | Previews the landing page at `localhost:1430` |
+| `pnpm tauri build`    | Builds the app and its installer              |
+| `pnpm test`           | Runs the app's tests                          |
+| `pnpm landing`        | Previews the landing page at `localhost:1430` |
 
 <details>
 <summary><b>How it's made</b></summary>

@@ -29,3 +29,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 
 [dev-dependencies]
 tempfile = "3"
+
+# Stripping build-time macro libraries leaves them unloadable with Rust 1.94 and Xcode 27.
+[profile.release.build-override]
+strip = false
