@@ -1,6 +1,6 @@
 import { count } from "../lib/dates";
 import { listFiles, searchPassages, type Passage } from "./files";
-import { chat, type Message } from "./llm";
+import { chat, type Message, type WaitControl } from "./llm";
 
 const MAX_PASSAGES = 6;
 const MAX_HISTORY = 10;
@@ -64,7 +64,12 @@ function citedSources(cited: string, passages: Passage[]): Source[] {
 }
 
 /** `history` is the earlier turns of this chat, without failed ones. */
-export async function askFiles(question: string, history: Turn[] = [], onReading?: (filename: string) => void) {
+export async function askFiles(
+  question: string,
+  history: Turn[] = [],
+  onReading?: (filename: string) => void,
+  control?: WaitControl,
+) {
   const passages = await searchPassages(question, MAX_PASSAGES);
   const { length: fileCount } = await listFiles();
   const notFound = {
@@ -75,14 +80,12 @@ export async function askFiles(question: string, history: Turn[] = [], onReading
   if (passages.length === 0 && history.length === 0) return notFound;
   if (passages[0]) onReading?.(passages[0].filename);
 
-  const { text } = await chat("chat", {
-    messages: [
-      { role: "system", content: systemPrompt(fileCount) },
-      ...history.slice(-MAX_HISTORY).map(toMessage),
-      { role: "user", content: buildQuestion(question, passages) },
-    ],
-    maxTokens: 1500,
-  });
+  const messages: Message[] = [
+    { role: "system", content: systemPrompt(fileCount) },
+    ...history.slice(-MAX_HISTORY).map(toMessage),
+    { role: "user", content: buildQuestion(question, passages) },
+  ];
+  const { text } = await chat("chat", { messages, maxTokens: 1500 }, control);
 
   const [answer, cited = ""] = text.split(/\**USED_SOURCES:?\**/i);
   if (answer.includes("NOT_FOUND")) return notFound;

@@ -1,7 +1,7 @@
-import { exists, mkdir, writeFile } from "@tauri-apps/plugin-fs";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Document, HeadingLevel, Packer, Paragraph } from "docx";
 import { jsPDF } from "jspdf";
+import { saveNewFile } from "../lib/newFile";
 import { kendallPath } from "../lib/paths";
 import type { Draft } from "./documents";
 
@@ -13,35 +13,33 @@ const PDF_TEXT = /^[\n\x20-\x7e\xa0-\xff€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’
 const paragraphsOf = (text: string) => text.split("\n").filter((line) => line.trim());
 const writtenSections = (draft: Draft) => draft.sections.filter((section) => section.text);
 
-/** Saves into the project's folder without replacing anything, and returns the path. */
+/** Saves into the project's folder and returns the path. */
 async function save(projectName: string, title: string, extension: string, data: ArrayBuffer): Promise<string> {
-  const folder = await kendallPath("Projects", projectName);
-  await mkdir(folder, { recursive: true });
-  // eslint-disable-next-line no-control-regex
-  const safe = title.replace(/[/\\:\u0000-\u001f\u007f]/g, " ").replace(/^[\s.]+/, "");
-  // Cut by character, keeping under the 255 bytes a file name can have.
-  const name = [...safe].slice(0, 60).join("").trim() || "Document";
-
-  let path = await kendallPath("Projects", projectName, `${name}.${extension}`);
-  for (let number = 2; await exists(path); number++) {
-    path = await kendallPath("Projects", projectName, `${name} (${number}).${extension}`);
-  }
-  await writeFile(path, new Uint8Array(data), { createNew: true });
-  return path;
+  return saveNewFile(await kendallPath("Projects", projectName), `${title}.${extension}`, new Uint8Array(data));
 }
 
-export async function saveDocx(projectName: string, draft: Draft): Promise<string> {
+export async function renderDocx(draft: Draft): Promise<ArrayBuffer> {
   const body = writtenSections(draft).flatMap(({ heading, text }) => [
     new Paragraph({ text: heading, heading: HeadingLevel.HEADING_2, spacing: { before: 240, after: 120 } }),
     ...paragraphsOf(text).map((line) => new Paragraph({ text: line, spacing: { after: 160 } })),
   ]);
   const title = new Paragraph({ text: draft.title, heading: HeadingLevel.HEADING_1 });
   const blob = await Packer.toBlob(new Document({ sections: [{ children: [title, ...body] }] }));
-  return save(projectName, draft.title, "docx", await blob.arrayBuffer());
+  return blob.arrayBuffer();
+}
+
+export async function saveDocx(projectName: string, draft: Draft): Promise<string> {
+  return save(projectName, draft.title, "docx", await renderDocx(draft));
 }
 
 export function renderPdf(draft: Draft): ArrayBuffer {
-  const tidy = (text: string) => text.normalize("NFC").replace(/[\t\r]/g, " ");
+  // AI models like to use special hyphens and spaces, which these fonts lack.
+  const tidy = (text: string) =>
+    text
+      .normalize("NFC")
+      .replace(/[\u2010\u2011\u2212]/g, "-")
+      .replace(/[\t\r\u2000-\u200a\u202f]/g, " ")
+      .replace(/[\u200b\u2060\ufeff]/g, "");
   const sections = writtenSections(draft);
   const all = [draft.title, ...sections.flatMap((section) => [section.heading, section.text])];
   if (!all.every((text) => PDF_TEXT.test(tidy(text)))) {

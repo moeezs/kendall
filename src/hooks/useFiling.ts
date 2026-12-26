@@ -6,6 +6,7 @@ import { describeFileError } from "../lib/errors";
 import { copyIntoDump, moveIntoFolder, returnToDump } from "../lib/native";
 import { ensureKendallDirs, getDumpPath, getKendallHome } from "../lib/paths";
 import { categorizeFiles } from "../services/categorize";
+import { canSort, forgetMissing, tellFiled, tellView } from "../services/filing";
 import { indexFile, updateFilePath } from "../services/files";
 import { getProvider, onAIChanged } from "../services/llm";
 import { RateLimitError } from "../services/llm/types";
@@ -70,17 +71,15 @@ async function listFolders(): Promise<string[]> {
 async function listDump(): Promise<string[]> {
   const dumpPath = await getDumpPath();
   const entries = await readDir(dumpPath);
-  return Promise.all(entries.map((entry) => join(dumpPath, entry.name)));
+  const paths = await Promise.all(entries.map((entry) => join(dumpPath, entry.name)));
+  forgetMissing(paths);
+  return paths;
 }
 
 async function readFileState(path: string): Promise<FileState | null> {
   if (!(await exists(path))) return null;
   const { size, mtime, isDirectory } = await stat(path);
   return { size, mtime: mtime?.getTime() ?? null, isDirectory };
-}
-
-async function canSort(): Promise<boolean> {
-  return (await getSetting("filing.paused")) !== "true" && (await getProvider()) !== undefined;
 }
 
 function describeWait(until: number): string {
@@ -182,7 +181,11 @@ export function useFiling(enabled: boolean): Filing {
       canSort,
       alwaysAsk: async () => (await getSetting("filing.ask")) === "always",
       classify: categorizeFiles,
-      move: moveIntoFolder,
+      move: async (path, folder) => {
+        const newPath = await moveIntoFolder(path, folder);
+        tellFiled(path, newPath, folder);
+        return newPath;
+      },
       record: async (path, folder, kind) => {
         setNotice(undefined);
         try {
@@ -196,7 +199,10 @@ export function useFiling(enabled: boolean): Filing {
       index: indexFile,
       listUndone: async () => (await listMoves()).filter((move) => move.undone && move.path),
       forgetUndone,
-      show: setView,
+      show: (next) => {
+        setView(next);
+        tellView(next);
+      },
     });
     sorter.current = current;
 

@@ -44,6 +44,22 @@ Group files into a project and say what you need. Kendall writes a draft from th
 
 <br>
 
+## Text it from your phone
+
+Connect a Telegram bot of your own in **Settings**. Kendall walks you through it, and you can turn it off and on whenever you like.
+
+| Say or send                       | What you get                                 |
+| --------------------------------- | -------------------------------------------- |
+| "When does my lease end?"         | An answer, with a button to get the file      |
+| "Send me my lease"                | The file, or a choice if a few fit           |
+| "Write a short essay about bees"  | A new document, in Word and PDF              |
+| "Make it shorter"                 | The changed document, with the old one kept  |
+| A file or photo                   | Kendall files it on your Mac                 |
+
+It only answers you, and works while your Mac is awake and Kendall is running. You can close the window: Kendall stays in the menu bar.
+
+<br>
+
 ## Install
 
 You need a Mac with Apple silicon and macOS 13.3 or later.
@@ -79,7 +95,7 @@ You can switch at any time in Settings, and use a different model for filing, as
 - **Files that fit no folder** go to `Misc`. Add folders from the Files screen.
 - **PDF export** supports Latin text only. Use Word for other scripts.
 - **Deleting a project** moves its folder to the Trash. The files you added to it stay where they are.
-- **Telegram bot:** coming in a later release.
+- **Telegram:** messages and files you send or get there pass through Telegram. A bot can receive files up to 20 MB and send up to 50 MB.
 
 </details>
 
@@ -113,8 +129,8 @@ npm run tauri dev
 | Reading files | PDF.js, Mammoth and Tesseract.js                            |
 | Exports       | jsPDF and docx                                              |
 
-- `src/screens` has one file or folder per screen, and `src/services` has the filing, search and writing.
-- `src-tauri` moves files safely, `landing` is the website, and `server` is the Telegram bot.
+- `src/screens` has one file or folder per screen, and `src/services` has the filing, search, writing and Telegram bot.
+- `src-tauri` moves files safely, and `landing` is the website.
 - Adding an AI provider takes one file in `src/services/llm/providers` and one line in `registry.ts`.
 
 </details>

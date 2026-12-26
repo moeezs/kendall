@@ -7,8 +7,9 @@ import { describeError } from "../lib/errors";
 import { saveProvider, type Provider } from "../services/llm";
 import { FilingSettings } from "./settings/filing";
 import { JobModels } from "./settings/job-models";
+import { TelegramSettings } from "./settings/telegram";
 
-export function Settings({ filing }: { filing: Filing }) {
+export function Settings({ filing, onSetUpTelegram }: { filing: Filing; onSetUpTelegram: () => void }) {
   const provider = useProvider();
   const [error, setError] = useState<string>();
 
@@ -30,6 +31,7 @@ export function Settings({ filing }: { filing: Filing }) {
         )}
       </section>
       <FilingSettings filing={filing} />
+      <TelegramSettings onSetUp={onSetUpTelegram} />
       {provider && (
         <Section title="App">
           <JobModels key={provider.id} provider={provider} />
