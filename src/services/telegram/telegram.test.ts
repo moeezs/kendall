@@ -17,6 +17,9 @@ const mocks = vi.hoisted(() => ({
   writeDocument: vi.fn(),
   addDraft: vi.fn(),
   updateDraft: vi.fn(),
+  listProjects: vi.fn(),
+  listDrafts: vi.fn(),
+  reviseDocument: vi.fn(),
   saveDocx: vi.fn(),
   renderPdf: vi.fn(),
 }));
@@ -39,13 +42,19 @@ vi.mock("../chats", () => ({
 }));
 vi.mock("../files", () => ({ listFiles: async () => mocks.files, searchPassages: mocks.searchPassages }));
 vi.mock("../llm", () => ({ getProvider: mocks.getProvider, chat: mocks.chat, parseJsonObject: JSON.parse }));
-vi.mock("../documents", () => ({ writeDocument: mocks.writeDocument, reviseDocument: vi.fn() }));
-vi.mock("../exportDocument", () => ({ saveDocx: mocks.saveDocx, renderPdf: mocks.renderPdf }));
+vi.mock("../documents", () => ({ writeDocument: mocks.writeDocument, reviseDocument: mocks.reviseDocument }));
+vi.mock("../exportDocument", () => ({
+  renderDocx: async () => new ArrayBuffer(1),
+  saveDocx: mocks.saveDocx,
+  renderPdf: mocks.renderPdf,
+}));
 vi.mock("../projects", () => ({
   createProjectFor: async (name: string) => ({ id: "p", name }),
   getSources: async () => [],
   addDraft: mocks.addDraft,
   updateDraft: mocks.updateDraft,
+  listProjects: mocks.listProjects,
+  listDrafts: mocks.listDrafts,
 }));
 
 import type { TelegramMessage, Update } from "./api";
@@ -104,6 +113,9 @@ beforeEach(async () => {
   mocks.saveAnswer.mockReset();
   mocks.addDraft.mockReset().mockResolvedValue(1);
   mocks.updateDraft.mockReset();
+  mocks.listProjects.mockReset().mockResolvedValue([]);
+  mocks.listDrafts.mockReset();
+  mocks.reviseDocument.mockReset();
   mocks.saveDocx.mockReset().mockResolvedValue("/k/Projects/Lease/Lease.docx");
   mocks.renderPdf.mockReset().mockReturnValue(new ArrayBuffer(1));
   mocks.writeDocument.mockReset();
@@ -499,9 +511,9 @@ describe("what it does", () => {
     const source = { path: "/k/Home/lease.pdf", filename: "lease.pdf", page: 2, quote: "" };
     mocks.settings.set("telegram.chat", "c");
     mocks.getMessages.mockResolvedValue([
-      { role: "user", content: "failed" },
-      { role: "user", content: "a" },
-      { role: "ai", content: "b" },
+      { role: "user", content: "failed", sources: [] },
+      { role: "user", content: "a", sources: [] },
+      { role: "ai", content: "b", sources: [] },
     ]);
     const sources = [source, { ...source, quote: "x" }, { ...source, page: 3 }];
     mocks.askFiles.mockResolvedValue({ answer: "No.", sources });
@@ -632,7 +644,7 @@ describe("requests in plain words", () => {
   it("sends the one file that fits, or asks which", async () => {
     mocks.disk.set("/k/Home/lease.pdf", 10);
     await startConnected();
-    means({ action: "send", details: "my lease" });
+    means({ action: "send", details: "my rental contract" });
     await askedFor("send me my lease");
     expect(server.sent()).toEqual([expect.stringContaining("couldn't find that file")]);
 
@@ -644,11 +656,14 @@ describe("requests in plain words", () => {
     mocks.searchPassages.mockResolvedValue(mocks.files);
     await askedFor("send me my lease");
     expect(server.sent()[1]).toBe("Which one should I send?");
+    expect(mocks.saveAnswer.mock.lastCall![1]).toBe("Which one should I send?\n- lease.pdf\n- old lease.docx");
     expect(server.calls.filter((call) => call.params.reply_markup)[0].params.reply_markup).toContain("old lease.docx");
 
-    means({ action: "send", details: "Lease.pdf" });
-    await askedFor("lease.pdf please");
-    expect(server.files()).toEqual(["lease.pdf", "lease.pdf"]);
+    for (const details of ["Lease.pdf", "the lease"]) {
+      means({ action: "send", details });
+      await askedFor("the first one");
+    }
+    expect(server.files()).toEqual(["lease.pdf", "lease.pdf", "lease.pdf"]);
   });
 
   it("chats without searching, and takes an unusable answer as a question", async () => {
@@ -668,8 +683,8 @@ describe("requests in plain words", () => {
   it("writes what earlier messages asked for", async () => {
     await startConnected();
     mocks.getMessages.mockResolvedValue([
-      { role: "user", content: "Write an essay about bees" },
-      { role: "ai", content: "I can't." },
+      { role: "user", content: "Write an essay about bees", sources: [] },
+      { role: "ai", content: "I can't.", sources: [{ filename: "bees.pdf" }] },
     ]);
     means({ action: "write", details: "An essay about bees" });
     mocks.writeDocument.mockImplementation(async function* () {
@@ -677,9 +692,67 @@ describe("requests in plain words", () => {
     });
     await askedFor("Create a pdf and send it to me");
     expect(mocks.chat.mock.calls[0][1].messages[1].content).toContain("Write an essay about bees");
+    expect(mocks.chat.mock.calls[0][1].messages[1].content).toContain("You: I can't.\n(from the file bees.pdf)");
     expect(mocks.writeDocument.mock.calls[0][0]).toBe("An essay about bees");
-    expect(server.files()).toEqual(["Lease.docx", "Lease.pdf"]);
+    expect(server.files()).toEqual(["Bees.docx", "Bees.pdf"]);
     expect(mocks.saveAnswer.mock.calls[0][1]).toContain("“Bees” is ready.");
+  });
+
+  describe("about a document it wrote", () => {
+    const bees = { title: "Bees: A Life", sections: [{ heading: "Hives", text: "Busy." }] };
+    beforeEach(async () => {
+      await startConnected();
+      mocks.listProjects.mockResolvedValue([
+        { id: "old", name: "Bees A Life", edited: new Date() },
+        { id: "new", name: "Bees A Life (2)", edited: new Date() },
+        { id: "empty", name: "Taxes" },
+      ]);
+      mocks.listDrafts.mockResolvedValue([{ ...bees, id: 1, savedAt: new Date() }]);
+    });
+
+    it("sends it again, not a file that is a bit like it", async () => {
+      mocks.searchPassages.mockResolvedValue([{ path: "/k/Home/lease.pdf" }]);
+      means({ action: "send", details: "The essay “Bees: A Life (2)”" });
+      await askedFor("send me that again");
+      expect(mocks.chat.mock.calls[0][1].messages[1].content).toContain("- Bees A Life\n- Bees A Life (2)\n\n");
+      expect(mocks.listDrafts).toHaveBeenCalledWith("new");
+      expect(server.files()).toEqual(["Bees A Life.docx", "Bees A Life.pdf"]);
+      expect(mocks.saveDocx).not.toHaveBeenCalled();
+    });
+
+    it("lists what it wrote when no file fits", async () => {
+      means({ action: "send", details: "my homework" });
+      await askedFor("send me my homework");
+      expect(server.sent()[0]).toMatch(/couldn't find that file[\s\S]*- Bees A Life\n- Bees A Life \(2\)$/);
+    });
+
+    it("changes it as a new version", async () => {
+      const short = { title: "Bees", sections: [{ heading: "Hives", text: "Bzz." }] };
+      mocks.reviseDocument.mockResolvedValue(short);
+      means({ action: "change", document: "Bees A Life", details: "Make it shorter" });
+      await askedFor("make it shorter");
+      expect(mocks.reviseDocument.mock.calls[0].slice(0, 2)).toEqual([expect.objectContaining(bees), "Make it shorter"]);
+      expect(mocks.addDraft).toHaveBeenCalledWith("old", short);
+      expect(server.files()).toEqual(["Bees.docx", "Bees.pdf"]);
+      expect(server.sent()[1]).toContain("“Bees A Life” is ready.");
+    });
+
+    it("sends nothing when changing fails, or the document is unknown or unfinished", async () => {
+      mocks.reviseDocument.mockRejectedValue(new Error("Too long."));
+      means({ action: "change", document: "Bees A Life", details: "Make it shorter" });
+      await askedFor("make it shorter");
+      expect(server.sent()[1]).toContain("Your draft wasn't changed. Too long.");
+
+      means({ action: "change", details: "Make it shorter" });
+      await askedFor("make it shorter");
+      expect(server.sent()[2]).toContain("Which document");
+
+      mocks.listDrafts.mockResolvedValue([{ ...bees, sections: [{ heading: "Hives", text: "" }] }]);
+      means({ action: "send", details: "Bees A Life" });
+      await askedFor("send it");
+      expect(server.sent()[3]).toContain("isn't finished");
+      expect(server.files()).toEqual([]);
+    });
   });
 });
 

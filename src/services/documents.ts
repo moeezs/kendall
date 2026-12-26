@@ -28,14 +28,14 @@ const PLANNER = `You are a document architect. Given a request and source materi
 Reply with ONLY a valid JSON object — no markdown, no code fences, no explanation:
 {"title": "Document Title", "sections": [{"heading": "Section Heading", "brief": "2-3 sentence description of what this section should cover and what information to include"}]}
 
-Create between 3 and 8 sections depending on the complexity of the request. Each section brief should be specific and actionable.`;
+Create between 3 and 8 sections depending on the complexity of the request. Each section brief should be specific and actionable. If the request asks for a short document or gives a length, plan only 1 to 3 sections and end each brief with how many words the section should have.`;
 
 const WRITER = `You are a professional document writer. Write the requested section of a document.
 
 Rules:
 - Write in clear, professional prose.
 - Do NOT use markdown formatting (no #, **, *, etc.). Use plain text only.
-- Write substantively — each section should be 2-6 detailed paragraphs.
+- Write substantively — each section should be 2-6 detailed paragraphs, unless the brief gives a length. Then keep to it.
 - Use specific information from the provided source files when relevant.
 - Maintain consistency with previously written sections.
 - Output ONLY the section body text. Do NOT repeat the section heading — it is added automatically.`;
@@ -111,7 +111,7 @@ Source material (use this to inform your writing):
 ${sources.slice(0, 9000)}
 ${previous && `\n\nPreviously written sections:\n${previous}`}
 
-Write this section now. Be thorough and substantive.`;
+Write this section now.`;
 
   const { text, truncated } = await ask(control, WRITER, prompt, 2000);
   if (truncated) throw new Error("The answer was cut off.");

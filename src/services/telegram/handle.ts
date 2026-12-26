@@ -4,15 +4,17 @@ import { askFiles } from "../answers";
 import { getMessages, saveAnswer, saveQuestion } from "../chats";
 import { listFiles, searchPassages } from "../files";
 import { getProvider } from "../llm";
+import { listProjects, type Project } from "../projects";
 import { getSetting, setSetting } from "../settings";
 import type { TelegramMessage, Update } from "./api";
 import type { Chat, FileButton } from "./chat";
 import { readIntent, type Intent } from "./intent";
 import { receiveFile } from "./receive";
-import { writeInProject } from "./write";
+import { changeDocument, sendDocument, writeInProject } from "./write";
 
 const MAX_BUTTONS = 5;
 const MAX_FOUND = 10;
+const MAX_DOCUMENTS = 20;
 const MAX_UPLOAD = 50 * 1024 * 1024;
 const LAST_HANDLED = "telegram.handled";
 export const CURRENT_CHAT = "telegram.chat";
@@ -20,6 +22,7 @@ export const CURRENT_CHAT = "telegram.chat";
 export const HELP = `Ask me anything about your files.
 
 Say "write an essay about bees" and you get a Word file and a PDF.
+Then "make it shorter" changes it.
 Say "send me my lease" and you get the file.
 Send a file or photo and Kendall files it on your Mac.
 /new starts a new chat.`;
@@ -55,6 +58,24 @@ async function buttonsFor(sources: { path: string }[]): Promise<FileButton[]> {
     .map((file) => ({ text: `Send ${file.filename}`, callback_data: String(file.id) }));
 }
 
+/** Compares only letters and digits, because the AI may leave out a colon or a space. */
+function mentions(text: string, name: string): boolean {
+  const plain = (words: string) => {
+    const parts = words.normalize("NFC").toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+    return ` ${parts.join(" ")} `;
+  };
+  return plain(text).includes(plain(name));
+}
+
+/** What the text names. Only the longest names count, so "Bees (2)" doesn't find "Bees". */
+function findNamed<T>(text: string, items: T[], nameOf: (item: T) => string): T[] {
+  const named = items.filter((item) => mentions(text, nameOf(item)));
+  const longest = Math.max(...named.map((item) => nameOf(item).length));
+  return named.filter((item) => nameOf(item).length === longest);
+}
+
+const withoutExtension = (filename: string) => filename.replace(/\.[a-z0-9]{1,10}$/i, "");
+
 /** Works out what a message asks for, does it, and keeps both sides in the chat. `/write` already says what it is. */
 async function reply(message: string, chat: Chat, known?: Intent) {
   if (!(await hasAI(chat))) return;
@@ -63,11 +84,16 @@ async function reply(message: string, chat: Chat, known?: Intent) {
   const history = messages.filter(({ role }, i) => role === "ai" || messages[i + 1]?.role === "ai");
   await saveQuestion(chatId, message);
 
-  const intent = known ?? (await readIntent(message, history, chat.signal));
+  const documents = (await listProjects()).filter((project) => project.edited).slice(0, MAX_DOCUMENTS);
+  const names = documents.map(({ name }) => name);
+  const intent = known ?? (await readIntent(message, history, names, chat.signal));
   if (intent.action === "write") {
     await saveAnswer(chatId, await writeInProject(intent.details, chat), []);
+  } else if (intent.action === "change") {
+    const [document] = findNamed(intent.document, documents, ({ name }) => name);
+    await saveAnswer(chatId, await changeDocument(document, intent.details, chat), []);
   } else if (intent.action === "send") {
-    await saveAnswer(chatId, await findAndSend(intent.details, chat), []);
+    await saveAnswer(chatId, await findAndSend(intent.details, documents, chat), []);
   } else if (intent.action === "talk") {
     await saveAnswer(chatId, intent.reply, []);
     await chat.say(intent.reply);
@@ -80,18 +106,29 @@ async function reply(message: string, chat: Chat, known?: Intent) {
   }
 }
 
-/** Sends the file if only one fits, and otherwise asks which. Returns what it said. */
-async function findAndSend(description: string, chat: Chat): Promise<string> {
-  const named = (await listFiles()).filter(({ filename }) => description.toLowerCase().includes(filename.toLowerCase()));
+/** Sends the file or document if only one fits, and otherwise asks which. Returns what to keep in the chat. */
+async function findAndSend(description: string, documents: Project[], chat: Chat): Promise<string> {
+  const named = findNamed(description, await listFiles(), ({ filename }) => withoutExtension(filename));
+  const [document] = findNamed(description, documents, ({ name }) => name);
+  if (document && !(named[0] && withoutExtension(named[0].filename).length >= document.name.length)) {
+    return sendDocument(document, chat);
+  }
   const buttons = await buttonsFor(named.length > 0 ? named : await searchPassages(description, MAX_FOUND));
   if (buttons.length === 1) {
     await sendSavedFile(buttons[0].callback_data, chat);
     return buttons[0].text.replace("Send", "Sent");
   }
-  const text =
-    buttons.length > 0 ? "Which one should I send?" : "I couldn't find that file. Only files Kendall has filed can be sent.";
+  if (buttons.length === 0) {
+    const names = documents.slice(0, MAX_BUTTONS).map(({ name }) => `- ${name}`);
+    const written = names.length > 0 ? ["\nI also wrote these. Say a name to get one:", ...names] : [];
+    const text = ["I couldn't find that file. Only files Kendall has filed can be sent.", ...written].join("\n");
+    await chat.say(text);
+    return text;
+  }
+  const text = "Which one should I send?";
   await chat.say(text, buttons);
-  return text;
+  // The names let a next message such as "the 2026 one" be understood.
+  return [text, ...buttons.map((button) => button.text.replace("Send ", "- "))].join("\n");
 }
 
 async function sendSavedFile(id: string | undefined, chat: Chat) {

@@ -18,14 +18,18 @@ async function save(projectName: string, title: string, extension: string, data:
   return saveNewFile(await kendallPath("Projects", projectName), `${title}.${extension}`, new Uint8Array(data));
 }
 
-export async function saveDocx(projectName: string, draft: Draft): Promise<string> {
+export async function renderDocx(draft: Draft): Promise<ArrayBuffer> {
   const body = writtenSections(draft).flatMap(({ heading, text }) => [
     new Paragraph({ text: heading, heading: HeadingLevel.HEADING_2, spacing: { before: 240, after: 120 } }),
     ...paragraphsOf(text).map((line) => new Paragraph({ text: line, spacing: { after: 160 } })),
   ]);
   const title = new Paragraph({ text: draft.title, heading: HeadingLevel.HEADING_1 });
   const blob = await Packer.toBlob(new Document({ sections: [{ children: [title, ...body] }] }));
-  return save(projectName, draft.title, "docx", await blob.arrayBuffer());
+  return blob.arrayBuffer();
+}
+
+export async function saveDocx(projectName: string, draft: Draft): Promise<string> {
+  return save(projectName, draft.title, "docx", await renderDocx(draft));
 }
 
 export function renderPdf(draft: Draft): ArrayBuffer {

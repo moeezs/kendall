@@ -10,7 +10,7 @@ export function nameProblem(name: string): string | null {
 }
 
 // eslint-disable-next-line no-control-regex
-const clean = (text: string) => text.replace(/[/\\:\u0000-\u001f\u007f]/g, " ").replace(/^[\s.]+/, "");
+const clean = (text: string) => text.replace(/[/\\:\u0000-\u001f\u007f]\s*/g, " ").replace(/^[\s.]+/, "");
 
 /** Turns any text into a valid project name. Cut by character, so emoji stay whole. */
 export function safeName(text: string): string {
