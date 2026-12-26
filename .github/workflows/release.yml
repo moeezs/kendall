@@ -1,9 +1,7 @@
 name: Release
 
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -20,19 +18,26 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-      - name: Check that the tag matches the app version
+      - name: Read the version
         env:
-          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Run this from main, so the release has only merged code."
+            exit 1
+          fi
           package=$(node -p 'require("./package.json").version')
           tauri=$(node -p 'require("./src-tauri/tauri.conf.json").version')
           cargo=$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml)
-          for version in "$package" "$tauri" "$cargo"; do
-            if [ "v$version" != "$TAG" ]; then
-              echo "::error::Tag $TAG doesn't match: package.json $package, tauri.conf.json $tauri, Cargo.toml $cargo"
-              exit 1
-            fi
-          done
+          if [ "$package" != "$tauri" ] || [ "$package" != "$cargo" ]; then
+            echo "::error::Versions differ: package.json $package, tauri.conf.json $tauri, Cargo.toml $cargo"
+            exit 1
+          fi
+          if gh release view "v$package" > /dev/null 2>&1; then
+            echo "::error::There is already a v$package release. Raise the version, or delete it if it is a draft."
+            exit 1
+          fi
+          echo "TAG=v$package" >> "$GITHUB_ENV"
       - run: npm ci
       - run: npm test
       - run: npm run build
@@ -54,9 +59,9 @@ jobs:
           # Holds the window layout.
           test -f "$RUNNER_TEMP/dmg/.DS_Store"
       - name: Create a draft release
+        # Publishing the draft creates the tag.
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
         run: |
           cat > notes.md <<'NOTES'
           ## How to open it
@@ -69,4 +74,4 @@ jobs:
 
           You do this once for each version.
           NOTES
-          gh release create "$TAG" Kendall-macos-arm64.dmg --draft --verify-tag --title "Kendall ${TAG#v}" --notes-file notes.md --generate-notes
+          gh release create "$TAG" Kendall-macos-arm64.dmg --draft --target "$GITHUB_SHA" --title "Kendall ${TAG#v}" --notes-file notes.md --generate-notes
