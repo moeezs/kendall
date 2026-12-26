@@ -3,7 +3,13 @@ import { execute, select } from "./database";
 
 const PASSAGE_LENGTH = 900;
 const OVERLAP = 120;
-const MIN_SIMILARITY = 0.25;
+const MIN_SCORE = 0.25;
+const KEYWORD_WEIGHT = 0.25;
+const STOP_WORDS = new Set(
+  "a about am an and any are as at be by can could d did do does for from had has have how i in is it its ll m many me much my of on or our re s should t that the their them there these they this to ve was we were what when where which who why will with would you your".split(
+    " ",
+  ),
+);
 
 export interface FileInfo {
   id: number;
@@ -119,22 +125,51 @@ export function indexOldFiles(): Promise<void> {
   return indexingOldFiles;
 }
 
-/** The passages closest in meaning to the query, best match first. */
+/** Lower case, with accents composed, because macOS can store them apart in file names. */
+function normalise(text: string): string {
+  return text.normalize("NFC").toLowerCase();
+}
+
+/** For each text, how much of the query's wording it has, from 0 to 1. Rarer words count for more. */
+function keywordShares(query: string, texts: string[]): number[] {
+  const words = new Set(normalise(query).match(/[\p{L}\p{M}\p{N}]+/gu));
+  const normalised = texts.map(normalise);
+  const shares = texts.map(() => 0);
+  let total = 0;
+  for (const word of words) {
+    if (STOP_WORDS.has(word)) continue;
+    const whole = new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${word}(?![\\p{L}\\p{M}\\p{N}])`, "u");
+    // includes() first, as it is far quicker than the regex and rules out most passages.
+    const found = normalised.flatMap((text, i) => (text.includes(word) && whole.test(text) ? [i] : []));
+    const rarity = Math.log((texts.length + 1) / (found.length + 1));
+    total += rarity;
+    for (const i of found) shares[i] += rarity;
+  }
+  return shares.map((share) => (total ? share / total : 0));
+}
+
+/** The passages that best match the query in meaning and wording, best match first. */
 export async function searchPassages(query: string, limit: number): Promise<Passage[]> {
   const target = await generateEmbedding(query);
   const rows = await select<Passage & { embedding: string }>(
     `SELECT files.path, files.filename, passages.page, passages.content, passages.embedding
      FROM passages JOIN files ON files.id = passages.file_id`,
   );
+  const shares = keywordShares(
+    query,
+    rows.map(({ filename, content }) => `${filename}\n${content}`),
+  );
 
   return (
     rows
-      // Cosine similarity, because every embedding has length 1.
-      .map(({ embedding, ...passage }) => ({
+      // The dot product is the cosine similarity, because every embedding has length 1.
+      .map(({ embedding, ...passage }, i) => ({
         passage,
-        score: (JSON.parse(embedding) as number[]).reduce((sum, value, i) => sum + value * target[i], 0),
+        score:
+          (JSON.parse(embedding) as number[]).reduce((sum, value, j) => sum + value * target[j], 0) +
+          KEYWORD_WEIGHT * shares[i],
       }))
-      .filter(({ score }) => score > MIN_SIMILARITY)
+      .filter(({ score }) => score > MIN_SCORE)
       .sort((a, b) => b.score - a.score)
       .slice(0, limit)
       .map(({ passage }) => passage)

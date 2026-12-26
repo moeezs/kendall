@@ -109,7 +109,7 @@ npm run tauri dev
 | App           | [Tauri 2](https://tauri.app), Rust, React 19 and TypeScript |
 | Look          | Tailwind CSS 4                                              |
 | Storage       | SQLite, on your Mac                                         |
-| Search        | `all-MiniLM-L6-v2` through Transformers.js, on your Mac     |
+| Search        | By meaning (`all-MiniLM-L6-v2`) and exact words, on your Mac |
 | Reading files | PDF.js, Mammoth and Tesseract.js                            |
 | Exports       | jsPDF and docx                                              |
 
